@@ -1,0 +1,12 @@
+diff --git a/hub/route/server.go b/hub/route/server.go
+index 6d37d48..33f0be8 100644
+--- a/hub/route/server.go
++++ b/hub/route/server.go
+@@ -126,6 +126,7 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+ 		r.Get("/memory", memory)
+ 		r.Get("/version", version)
+ 		r.Get("/process-lookup", getProcessLookup)
++		r.Mount("/schema", schemaRouter())
+ 		r.Mount("/configs", configRouter())
+ 		r.Mount("/proxies", proxyRouter())
+ 		r.Mount("/group", groupRouter())

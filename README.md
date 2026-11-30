@@ -13,6 +13,9 @@ This build of [Mihomo](https://github.com/MetaCubeX/mihomo) adds:
   rootless Podman container started as a Quadlet.
 - `GET /process-lookup` on the external controller, which reports whether
   process lookup is working and where its answers come from.
+- `GET /schema` on the external controller, describing the config, proxy,
+  rule and listener options this build accepts, for dashboards that build
+  their forms from it.
 - Nameservers for direct outbounds, queried through the outbound itself, with
   the answering server shown in the connection list.
 - Fake-IP answers that don't wait for the disk with `profile.store-fake-ip`

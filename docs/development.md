@@ -125,6 +125,18 @@ Pending entries are keyed like the bucket, where host names and raw IP bytes
 share one key space. Pending writes are not capped: if commits stall, they
 accumulate in memory, where upstream would block DNS answers instead.
 
+The external controller's schema endpoint is
+`patches/0010-controller-schema.patch` with `src/hub/route/schema*.go`, the
+generic reflector in `src/component/configschema`, and the option-type tables in
+`src/adapter/schema_types.go`, `src/adapter/outboundgroup/schema_types.go`,
+`src/listener/schema_types.go` and `src/rules/schema_types.go`. The endpoint
+reflects over the config, proxy, proxy-group, listener, provider and rule
+options at runtime, so it follows build-tag stubs and new fields without a
+separate list. Drift tests parse `ParseProxy`, `ParseProxyGroup`,
+`ParseListener` and `ParseRule` with `go/parser` and compare their cases with
+those tables; an upstream update that adds or renames a type fails the tests
+until the table and its documentation are updated.
+
 ## Releases
 
 The openSUSE packages in
