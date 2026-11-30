@@ -136,6 +136,11 @@ separate list. Drift tests parse `ParseProxy`, `ParseProxyGroup`,
 `ParseListener` and `ParseRule` with `go/parser` and compare their cases with
 those tables; an upstream update that adds or renames a type fails the tests
 until the table and its documentation are updated.
+The document's `navigation` list (`src/hub/route/schema_navigation.go`) gives
+dashboards their page order, the order of the settings sections, and status
+pages for endpoints such as `/process-lookup`; its tests require every section
+holding a runtime setting to be listed and every status page to name a GET
+status endpoint.
 
 ## Releases
 

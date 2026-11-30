@@ -33,6 +33,7 @@ type schemaDocument struct {
 	Config      *configschema.Node `json:"config"`
 	Connections schemaConnections  `json:"connections"`
 	Endpoints   []schemaEndpoint   `json:"endpoints"`
+	Navigation  []schemaNavItem    `json:"navigation"`
 }
 
 type schemaConnections struct {
@@ -148,6 +149,7 @@ func buildSchemaDocument() (*schemaDocument, error) {
 		Config:      configSchema,
 		Connections: schemaConnections{Columns: columns},
 		Endpoints:   controllerEndpoints(),
+		Navigation:  controllerNavigation(),
 	}, nil
 }
 
