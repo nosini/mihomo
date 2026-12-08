@@ -508,6 +508,59 @@ func TestConnectionColumns(t *testing.T) {
 	}
 }
 
+// ParseProxy decodes a sing-mux option on every proxy type after its
+// switch, so every variant must carry the shared definition.
+func TestSmuxOnEveryProxy(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	smux, ok := document.Config.Defs.Get("smux")
+	if !ok {
+		t.Fatal("missing $defs/smux")
+	}
+	if enabled := mustProperty(t, smux, "enabled"); enabled.Type != "boolean" {
+		t.Fatalf("smux enabled type = %q", enabled.Type)
+	}
+	proxyUnion, ok := document.Config.Defs.Get("proxy")
+	if !ok {
+		t.Fatal("missing $defs/proxy")
+	}
+	for _, ref := range proxyUnion.OneOf {
+		name := strings.TrimPrefix(ref.Ref, "#/$defs/proxy.")
+		variant, ok := document.Config.Defs.Get("proxy." + name)
+		if !ok {
+			t.Fatalf("missing $defs/proxy.%s", name)
+		}
+		if smuxRef := mustProperty(t, variant, "smux"); smuxRef.Ref != "#/$defs/smux" {
+			t.Errorf("proxy.%s smux = %+v", name, smuxRef)
+		}
+	}
+}
+
+// Every group variant is merged with GroupCommonOption, which the schema
+// seeds with the same defaults ParseProxyGroup decodes.
+func TestProxyGroupCommonDefaults(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupUnion, ok := document.Config.Defs.Get("proxy-group")
+	if !ok {
+		t.Fatal("missing $defs/proxy-group")
+	}
+	for _, ref := range groupUnion.OneOf {
+		name := strings.TrimPrefix(ref.Ref, "#/$defs/proxy-group.")
+		variant, ok := document.Config.Defs.Get("proxy-group." + name)
+		if !ok {
+			t.Fatalf("missing $defs/proxy-group.%s", name)
+		}
+		if lazy := mustProperty(t, variant, "lazy"); lazy.Default != true {
+			t.Errorf("proxy-group.%s lazy default = %v, want true", name, lazy.Default)
+		}
+	}
+}
+
 func TestUnannotated(t *testing.T) {
 	document, err := buildSchemaDocument()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/adapter/provider"
 	"github.com/metacubex/mihomo/component/configschema"
@@ -213,6 +214,13 @@ func buildConfigSchema() (*configschema.Node, error) {
 }
 
 func addProxySchemas(reflector *configschema.Reflector, defs *configschema.OrderedMap) error {
+	smux, err := reflector.Schema(outbound.SingMuxOption{}, "proxy")
+	if err != nil {
+		return err
+	}
+	smux.Title = "smux"
+	defs.Set("smux", smux)
+
 	refs := make([]*configschema.Node, 0, len(adapter.ProxyOptionTypes()))
 	for _, option := range adapter.ProxyOptionTypes() {
 		node, err := reflector.Schema(option.Value, "proxy")
@@ -221,6 +229,8 @@ func addProxySchemas(reflector *configschema.Reflector, defs *configschema.Order
 		}
 		withConstType(node, option.Name)
 		node.Title = option.Name
+		// ParseProxy decodes smux for every proxy type after the switch.
+		node.Properties.Set("smux", &configschema.Node{Ref: "#/$defs/smux"})
 		defs.Set("proxy."+option.Name, node)
 		refs = append(refs, &configschema.Node{Ref: "#/$defs/proxy." + option.Name})
 	}
