@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +32,21 @@ func TestRuleTypesMatchParser(t *testing.T) {
 			t.Errorf("rule type table lists %q but ParseRule does not handle it", name)
 		}
 	}
+}
+
+// SUB-RULE's payload is the parenthesised rule; the sub-rules entry is the
+// target, so the hint must not describe the target as the payload.
+func TestSubRulePayloadDescribesPayload(t *testing.T) {
+	for _, rule := range RuleTypes() {
+		if rule.Name != "SUB-RULE" {
+			continue
+		}
+		if !strings.Contains(rule.Payload, "parenthesised rule") {
+			t.Fatalf("SUB-RULE payload = %q, want the parenthesised rule it parses", rule.Payload)
+		}
+		return
+	}
+	t.Fatal("SUB-RULE missing from the rule type table")
 }
 
 func parseRuleCases(t *testing.T) map[string]bool {

@@ -51,7 +51,7 @@ func RuleTypes() []RuleType {
 		{Name: "IN-USER", Payload: "inbound user, joined with / for several"},
 		{Name: "IN-NAME", Payload: "inbound listener name, joined with / for several"},
 		{Name: "REMATCH-NAME", Payload: "rematch name, joined with / for several"},
-		{Name: "SUB-RULE", Payload: "name of a sub-rules entry"},
+		{Name: "SUB-RULE", Payload: "parenthesised rule whose match invokes the target sub-rules entry"},
 		{Name: "AND", Payload: "parenthesised list of rules that must all match"},
 		{Name: "OR", Payload: "parenthesised list of rules where one must match"},
 		{Name: "NOT", Payload: "parenthesised rule that must not match"},

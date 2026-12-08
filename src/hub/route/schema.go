@@ -175,7 +175,7 @@ func buildSchemaDocument() (*schemaDocument, error) {
 		Mihomo:      C.Version,
 		Config:      configSchema,
 		Connections: schemaConnections{Columns: columns},
-		Endpoints:   controllerEndpoints(),
+		Endpoints:   controllerEndpoints(embedMode),
 		Navigation:  controllerNavigation(),
 	}, nil
 }
