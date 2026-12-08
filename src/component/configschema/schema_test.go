@@ -29,6 +29,12 @@ func (t *testText) UnmarshalText(data []byte) error {
 	return nil
 }
 
+type testCased int
+
+func (c testCased) MarshalText() ([]byte, error) {
+	return []byte("Mips"), nil
+}
+
 type embeddedOptions struct {
 	Embedded string `test:"embedded"`
 }
@@ -117,6 +123,30 @@ func TestSchemaMapping(t *testing.T) {
 	}
 	if _, ok := node.Properties.Get("Ignored"); ok {
 		t.Fatal("skipped field was included")
+	}
+}
+
+// A default whose text form spells a value differently from the enum still
+// reports the enum's own entry.
+func TestEnumDefaultMatchesCaseInsensitively(t *testing.T) {
+	reflector := &Reflector{Enums: map[reflect.Type][]string{
+		reflect.TypeOf(testCased(0)): {"gvisor", "mips"},
+	}}
+	node, err := reflector.Schema(struct {
+		Stack testCased `test:"stack"`
+	}{}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack, ok := node.Properties.Get("stack")
+	if !ok {
+		t.Fatal("missing stack")
+	}
+	if !reflect.DeepEqual(stack.Enum, []string{"gvisor", "mips"}) {
+		t.Fatalf("enum = %v", stack.Enum)
+	}
+	if stack.Default != "mips" {
+		t.Fatalf("stack default = %v, want the enum entry %q", stack.Default, "mips")
 	}
 }
 

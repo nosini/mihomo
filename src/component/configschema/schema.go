@@ -396,9 +396,13 @@ func setDefault(node *Node, t reflect.Type, v reflect.Value) {
 	if len(node.Enum) > 0 {
 		// An enum's zero value is usually a real choice (find-process-mode's
 		// "strict", ip-version's "dual"), so report it when it is one of the
-		// accepted values.
-		if text, ok := enumText(v); ok && contains(node.Enum, text) {
-			node.Default = text
+		// accepted values. Some types spell a value differently from its text
+		// form (tun stacks), so match case-insensitively and emit the enum's
+		// own entry.
+		if text, ok := enumText(v); ok {
+			if index := enumEntryIndex(node.Enum, text); index >= 0 {
+				node.Default = node.Enum[index]
+			}
 		}
 		return
 	}
@@ -429,6 +433,22 @@ func enumText(v reflect.Value) (string, bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// enumEntryIndex finds the enum entry equal to text, or the one that differs
+// only in case, so a default always uses one of the declared values.
+func enumEntryIndex(values []string, text string) int {
+	for index, value := range values {
+		if value == text {
+			return index
+		}
+	}
+	for index, value := range values {
+		if strings.EqualFold(value, text) {
+			return index
+		}
+	}
+	return -1
 }
 
 func isScalarStruct(t reflect.Type) bool {

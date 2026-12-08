@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -327,6 +328,62 @@ func TestSchemaIgnoresGeodataMode(t *testing.T) {
 	}
 	if node := mustPath(t, document.Config, "geodata-mode"); node.Default != nil {
 		t.Fatalf("geodata-mode default = %v", node.Default)
+	}
+}
+
+// Every default emitted next to an enum must be one of that enum's values.
+func TestEnumDefaultsAreEnumMembers(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEnumDefaults(t, make(map[*configschema.Node]bool), document.Config)
+
+	// The tun stack enum is lowercase while its type spells values in mixed
+	// case; the default must still be reported, using the enum's spelling.
+	if node := mustPath(t, document.Config, "tun.stack"); node.Default != "mips" {
+		t.Fatalf("tun.stack default = %v, want mips", node.Default)
+	}
+	listenerTun, ok := document.Config.Defs.Get("listener.tun")
+	if !ok {
+		t.Fatal("missing $defs/listener.tun")
+	}
+	stack, ok := listenerTun.Properties.Get("stack")
+	if !ok {
+		t.Fatal("missing listener.tun stack")
+	}
+	if stack.Default != "mips" {
+		t.Fatalf("listener.tun stack default = %v, want mips", stack.Default)
+	}
+}
+
+func checkEnumDefaults(t *testing.T, seen map[*configschema.Node]bool, node *configschema.Node) {
+	t.Helper()
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	if len(node.Enum) > 0 && node.Default != nil {
+		text, _ := node.Default.(string)
+		if !slices.Contains(node.Enum, text) {
+			t.Errorf("default %q is not one of enum %v", text, node.Enum)
+		}
+	}
+	for _, key := range node.Properties.Keys() {
+		child, _ := node.Properties.Get(key)
+		checkEnumDefaults(t, seen, child)
+	}
+	for _, key := range node.Defs.Keys() {
+		child, _ := node.Defs.Get(key)
+		checkEnumDefaults(t, seen, child)
+	}
+	checkEnumDefaults(t, seen, node.Items)
+	checkEnumDefaults(t, seen, node.AdditionalProperties)
+	for _, child := range node.OneOf {
+		checkEnumDefaults(t, seen, child)
+	}
+	for _, child := range node.AnyOf {
+		checkEnumDefaults(t, seen, child)
 	}
 }
 
