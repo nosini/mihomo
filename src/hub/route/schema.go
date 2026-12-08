@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -100,8 +101,10 @@ func redirectSchema(w http.ResponseWriter, r *http.Request) {
 }
 
 // redirectRelative sends a 302 with Location exactly as given; http.Redirect
-// would rewrite a relative target into an absolute path.
+// would rewrite a relative target into an absolute path. The redirect points
+// at a hash that changes between builds, so it is never stored.
 func redirectRelative(w http.ResponseWriter, target string) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", target)
 	w.WriteHeader(http.StatusFound)
 }
@@ -116,12 +119,25 @@ func getSchema(w http.ResponseWriter, r *http.Request) {
 		redirectRelative(w, response.hash)
 		return
 	}
+	// Added, never Set, so the CORS middleware's Vary: Origin survives beside
+	// the encoding this client negotiated, on compressed and plain responses.
+	w.Header().Add("Vary", "Accept-Encoding")
+	compressed := acceptsGzip(r.Header.Values("Accept-Encoding"))
+	etag := `"` + response.hash + `"`
+	if compressed {
+		// The gzip and plain bodies are different representations, so they
+		// need different strong validators.
+		etag = `"` + response.hash + `-gzip` + `"`
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	w.Header().Set("ETag", `"`+response.hash+`"`)
-	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+	w.Header().Set("ETag", etag)
+	if matchesETag(r.Header.Values("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if compressed {
 		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Vary", "Accept-Encoding")
 		_, _ = w.Write(response.gzip)
 		return
 	}
@@ -508,10 +524,52 @@ func stringInSlice(values []string, value string) bool {
 	return false
 }
 
-func acceptsGzip(header string) bool {
-	for _, part := range splitComma(header) {
-		if part == "gzip" {
-			return true
+func acceptsGzip(values []string) bool {
+	for _, header := range values {
+		for _, part := range splitComma(header) {
+			coding, params, _ := strings.Cut(part, ";")
+			switch strings.ToLower(trimSpace(coding)) {
+			case "gzip", "x-gzip":
+				if encodingQuality(params) > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// encodingQuality reads the q parameter of an Accept-Encoding member. A
+// missing or malformed q counts as 1; q=0 refuses the coding.
+func encodingQuality(params string) float64 {
+	for _, param := range splitComma(strings.ReplaceAll(params, ";", ",")) {
+		name, value, found := strings.Cut(param, "=")
+		if !found || !strings.EqualFold(trimSpace(name), "q") {
+			continue
+		}
+		quality, err := strconv.ParseFloat(trimSpace(value), 64)
+		if err != nil {
+			return 1
+		}
+		return quality
+	}
+	return 1
+}
+
+// matchesETag reports whether an If-None-Match list selects the served
+// representation, comparing weak validators as equal.
+func matchesETag(values []string, etag string) bool {
+	for _, header := range values {
+		for _, part := range splitComma(header) {
+			if part == "*" {
+				return true
+			}
+			if strings.HasPrefix(part, "W/") {
+				part = part[2:]
+			}
+			if part == etag {
+				return true
+			}
 		}
 	}
 	return false

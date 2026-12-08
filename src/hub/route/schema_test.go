@@ -10,15 +10,224 @@ import (
 
 	"github.com/metacubex/mihomo/component/configschema"
 
-	"github.com/metacubex/chi"
 	"github.com/metacubex/http"
 	"github.com/metacubex/http/httptest"
 )
 
-func schemaTestRouter() http.Handler {
-	r := chi.NewRouter()
-	r.Mount("/schema", schemaRouter())
-	return r
+// TestSchemaHTTP exercises the endpoint through the real router, so the CORS
+// middleware and authentication wrap it exactly as they do in production.
+func TestSchemaHTTP(t *testing.T) {
+	response, err := schemaCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(router(false, "secret", "", Cors{
+		AllowOrigins: []string{"http://localhost:3000", "http://localhost:3001"},
+	}))
+	defer server.Close()
+	client := server.Client()
+	// Go's transport transparently negotiates gzip; disable it so each case
+	// controls its own Accept-Encoding.
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport = transport.Clone()
+		transport.DisableCompression = true
+		client.Transport = transport
+	}
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	get := func(t *testing.T, path string, headers map[string][]string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, values := range headers {
+			for _, value := range values {
+				request.Header.Add(key, value)
+			}
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { response.Body.Close() })
+		return response
+	}
+	auth := map[string][]string{"Authorization": {"Bearer secret"}}
+
+	// The schema sits inside the authenticated group like every other route.
+	for _, path := range []string{"/schema", "/schema/", "/schema/" + response.hash} {
+		unauthorized := get(t, path, nil)
+		if unauthorized.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("GET %s without the secret status = %d", path, unauthorized.StatusCode)
+		}
+	}
+
+	root := get(t, "/schema", auth)
+	if root.StatusCode != http.StatusFound {
+		t.Fatalf("GET /schema status = %d", root.StatusCode)
+	}
+	// Relative to /schema, so it resolves to /schema/<hash> under any prefix.
+	if location := root.Header.Get("Location"); location != "schema/"+response.hash {
+		t.Fatalf("redirect location = %q", location)
+	}
+	if cacheControl := root.Header.Get("Cache-Control"); cacheControl != "no-store" {
+		t.Fatalf("GET /schema cache control = %q", cacheControl)
+	}
+	slash := get(t, "/schema/", auth)
+	if slash.StatusCode != http.StatusFound || slash.Header.Get("Location") != response.hash {
+		t.Fatalf("GET /schema/ status = %d, location = %q", slash.StatusCode, slash.Header.Get("Location"))
+	}
+	if cacheControl := slash.Header.Get("Cache-Control"); cacheControl != "no-store" {
+		t.Fatalf("GET /schema/ cache control = %q", cacheControl)
+	}
+	wrong := get(t, "/schema/0000000000000000", auth)
+	if wrong.StatusCode != http.StatusFound || wrong.Header.Get("Location") != response.hash {
+		t.Fatalf("wrong hash status = %d, location = %q", wrong.StatusCode, wrong.Header.Get("Location"))
+	}
+	if cacheControl := wrong.Header.Get("Cache-Control"); cacheControl != "no-store" {
+		t.Fatalf("wrong hash cache control = %q", cacheControl)
+	}
+
+	current := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization": {"Bearer secret"},
+		"Origin":        {"http://localhost:3000"},
+	})
+	body, _ := io.ReadAll(current.Body)
+	if current.StatusCode != http.StatusOK {
+		t.Fatalf("GET /schema/%s status = %d", response.hash, current.StatusCode)
+	}
+	if got := current.Header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("content type = %q", got)
+	}
+	if got := current.Header.Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
+		t.Errorf("cache control = %q", got)
+	}
+	if got := current.Header.Get("ETag"); got != `"`+response.hash+`"` {
+		t.Errorf("etag = %q", got)
+	}
+	// The CORS middleware varies on Origin; the handler must keep that and
+	// also vary on the encoding it negotiated.
+	if got := current.Header["Vary"]; !equalStrings(got, []string{"Origin", "Accept-Encoding"}) {
+		t.Errorf("vary = %v", got)
+	}
+	if got := current.Header.Get("Access-Control-Allow-Origin"); got != "http://localhost:3000" {
+		t.Errorf("allow origin = %q", got)
+	}
+	if !json.Valid(body) {
+		t.Error("body is not valid JSON")
+	}
+
+	gzipCases := []struct {
+		name     string
+		encoding []string
+		wantGzip bool
+	}{
+		{"no header", nil, false},
+		{"plain", []string{"gzip"}, true},
+		{"params", []string{"br;q=1.0, gzip;q=0.8"}, true},
+		{"explicit quality", []string{"gzip;q=1.0"}, true},
+		{"case insensitive", []string{"GZIP"}, true},
+		{"x-gzip", []string{"x-gzip"}, true},
+		{"other codings", []string{"deflate, br"}, false},
+		{"refused", []string{"gzip;q=0"}, false},
+		{"refused padded", []string{"gzip;q=0.000"}, false},
+		{"refused first", []string{"gzip;q=0, br"}, false},
+		{"split headers", []string{"br", "gzip"}, true},
+	}
+	for _, testCase := range gzipCases {
+		headers := map[string][]string{
+			"Authorization":   {"Bearer secret"},
+			"Accept-Encoding": testCase.encoding,
+		}
+		negotiated := get(t, "/schema/"+response.hash, headers)
+		encoding := negotiated.Header.Get("Content-Encoding")
+		etag := negotiated.Header.Get("ETag")
+		if testCase.wantGzip {
+			if encoding != "gzip" {
+				t.Errorf("%s: content encoding = %q", testCase.name, encoding)
+			}
+			if etag != `"`+response.hash+`-gzip`+`"` {
+				t.Errorf("%s: etag = %q", testCase.name, etag)
+			}
+		} else {
+			if encoding != "" {
+				t.Errorf("%s: content encoding = %q", testCase.name, encoding)
+			}
+			if etag != `"`+response.hash+`"` {
+				t.Errorf("%s: etag = %q", testCase.name, etag)
+			}
+		}
+		if got := negotiated.Header["Vary"]; !equalStrings(got, []string{"Origin", "Accept-Encoding"}) {
+			t.Errorf("%s: vary = %v", testCase.name, got)
+		}
+	}
+
+	compressed := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization":   {"Bearer secret"},
+		"Accept-Encoding": {"gzip"},
+	})
+	if got := compressed.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("content encoding = %q", got)
+	}
+	reader, err := gzip.NewReader(compressed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncompressed, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(uncompressed, body) {
+		t.Error("gzip body differs from plain body")
+	}
+
+	// If-None-Match matching the served variant revalidates.
+	notModified := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization": {"Bearer secret"},
+		"If-None-Match": {`"` + response.hash + `"`},
+	})
+	if notModified.StatusCode != http.StatusNotModified {
+		t.Fatalf("identity revalidation status = %d", notModified.StatusCode)
+	}
+	gzipRevalidated := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization":   {"Bearer secret"},
+		"Accept-Encoding": {"gzip"},
+		"If-None-Match":   {`"` + response.hash + `-gzip` + `"`},
+	})
+	if gzipRevalidated.StatusCode != http.StatusNotModified {
+		t.Fatalf("gzip revalidation status = %d", gzipRevalidated.StatusCode)
+	}
+	star := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization": {"Bearer secret"},
+		"If-None-Match": {"*"},
+	})
+	if star.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match * status = %d", star.StatusCode)
+	}
+	// A validator for the other variant still returns the full body.
+	mismatched := get(t, "/schema/"+response.hash, map[string][]string{
+		"Authorization":   {"Bearer secret"},
+		"Accept-Encoding": {"gzip"},
+		"If-None-Match":   {`"` + response.hash + `"`},
+	})
+	if mismatched.StatusCode != http.StatusOK {
+		t.Fatalf("mismatched revalidation status = %d", mismatched.StatusCode)
+	}
+}
+
+func equalStrings(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestBuildSchemaDocument(t *testing.T) {
@@ -90,100 +299,6 @@ func TestBuildSchemaDocument(t *testing.T) {
 	}
 
 	checkRefs(t, decoded, decoded)
-}
-
-func TestSchemaHTTP(t *testing.T) {
-	response, err := schemaCache()
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(schemaTestRouter())
-	defer server.Close()
-	client := server.Client()
-	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	root, err := client.Get(server.URL + "/schema")
-	if err != nil {
-		t.Fatal(err)
-	}
-	root.Body.Close()
-	if root.StatusCode != http.StatusFound {
-		t.Fatalf("GET /schema status = %d", root.StatusCode)
-	}
-	// Relative to /schema, so it resolves to /schema/<hash> under any prefix.
-	location := root.Header.Get("Location")
-	if location != "schema/"+response.hash {
-		t.Fatalf("redirect location = %q", location)
-	}
-	slash, err := client.Get(server.URL + "/schema/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	slash.Body.Close()
-	if slash.StatusCode != http.StatusFound || slash.Header.Get("Location") != response.hash {
-		t.Fatalf("GET /schema/ status = %d, location = %q", slash.StatusCode, slash.Header.Get("Location"))
-	}
-
-	current, err := client.Get(server.URL + "/schema/" + response.hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(current.Body)
-	current.Body.Close()
-	if current.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s status = %d", location, current.StatusCode)
-	}
-	if got := current.Header.Get("Content-Type"); got != "application/json" {
-		t.Errorf("content type = %q", got)
-	}
-	if got := current.Header.Get("Cache-Control"); got != "private, max-age=31536000, immutable" {
-		t.Errorf("cache control = %q", got)
-	}
-	if got := current.Header.Get("ETag"); got != `"`+response.hash+`"` {
-		t.Errorf("etag = %q", got)
-	}
-	if !json.Valid(body) {
-		t.Error("body is not valid JSON")
-	}
-
-	wrong, err := client.Get(server.URL + "/schema/0000000000000000")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrong.Body.Close()
-	if wrong.StatusCode != http.StatusFound || wrong.Header.Get("Location") != response.hash {
-		t.Fatalf("wrong hash status = %d, location = %q", wrong.StatusCode, wrong.Header.Get("Location"))
-	}
-
-	gzipRequest, err := http.NewRequest(http.MethodGet, server.URL+"/schema/"+response.hash, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gzipRequest.Header.Set("Accept-Encoding", "gzip")
-	compressed, err := client.Do(gzipRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer compressed.Body.Close()
-	if got := compressed.Header.Get("Content-Encoding"); got != "gzip" {
-		t.Fatalf("content encoding = %q", got)
-	}
-	if got := compressed.Header.Get("Vary"); got != "Accept-Encoding" {
-		t.Fatalf("vary = %q", got)
-	}
-	reader, err := gzip.NewReader(compressed.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uncompressed, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(uncompressed, body) {
-		t.Error("gzip body differs from plain body")
-	}
 }
 
 func TestUnannotated(t *testing.T) {
