@@ -64,6 +64,17 @@ type schemaResponse struct {
 
 var schemaCache = sync.OnceValues(buildSchemaResponse)
 
+// schemaDefaultConfig is captured at package init, before main applies -m or
+// a loaded configuration. DefaultRawConfig is constant except for
+// GeodataMode, which reads geodata's mutable global; the schema documents
+// the built-in default, so it neither leaks the loaded configuration nor
+// races with SetGeodataMode.
+var schemaDefaultConfig = func() cfg.RawConfig {
+	raw := *cfg.DefaultRawConfig()
+	raw.GeodataMode = false
+	return raw
+}()
+
 func buildSchemaResponse() (*schemaResponse, error) {
 	document, err := buildSchemaDocument()
 	if err != nil {
@@ -171,7 +182,7 @@ func buildSchemaDocument() (*schemaDocument, error) {
 
 func buildConfigSchema() (*configschema.Node, error) {
 	reflector := &configschema.Reflector{Enums: schemaEnums()}
-	root, err := reflector.Schema(*cfg.DefaultRawConfig(), "yaml")
+	root, err := reflector.Schema(schemaDefaultConfig, "yaml")
 	if err != nil {
 		return nil, err
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/metacubex/mihomo/component/configschema"
+	"github.com/metacubex/mihomo/component/geodata"
 
 	"github.com/metacubex/http"
 	"github.com/metacubex/http/httptest"
@@ -299,6 +300,34 @@ func TestBuildSchemaDocument(t *testing.T) {
 	}
 
 	checkRefs(t, decoded, decoded)
+}
+
+// The schema documents the built-in defaults, never the loaded
+// configuration, so flipping geodata mode must not change it.
+func TestSchemaIgnoresGeodataMode(t *testing.T) {
+	before, err := buildSchemaResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	geodata.SetGeodataMode(true)
+	t.Cleanup(func() { geodata.SetGeodataMode(false) })
+	after, err := buildSchemaResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.hash != after.hash {
+		t.Fatalf("schema hash changed with geodata mode: %s != %s", before.hash, after.hash)
+	}
+	if !bytes.Equal(before.json, after.json) {
+		t.Fatal("schema document changed with geodata mode")
+	}
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if node := mustPath(t, document.Config, "geodata-mode"); node.Default != nil {
+		t.Fatalf("geodata-mode default = %v", node.Default)
+	}
 }
 
 func TestUnannotated(t *testing.T) {
