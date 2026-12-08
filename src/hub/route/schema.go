@@ -42,9 +42,11 @@ type schemaConnections struct {
 }
 
 type schemaColumn struct {
-	Key   string `json:"key"`
-	Title string `json:"title"`
-	Type  string `json:"type"`
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Type        string `json:"type"`
+	Format      string `json:"format,omitempty"`
 }
 
 type schemaEndpoint struct {
@@ -278,6 +280,10 @@ func addProviderSchemas(reflector *configschema.Reflector, defs *configschema.Or
 		return err
 	}
 	proxyProvider.Title = "Proxy provider"
+	if payload, ok := proxyProvider.Properties.Get("payload"); ok {
+		// A provider payload lists complete proxy definitions.
+		payload.Items = &configschema.Node{Ref: "#/$defs/proxy"}
+	}
 	defs.Set("proxy-provider", proxyProvider)
 
 	ruleProvider, err := reflector.Schema(ruleprovider.RuleProviderSchema(), "provider")
@@ -386,6 +392,22 @@ func overrideConfigProperties(properties *configschema.OrderedMap) {
 			},
 		}
 	}
+	if dns, ok := properties.Get("dns"); ok {
+		for _, key := range []string{"nameserver-policy", "proxy-server-nameserver-policy"} {
+			// Parsed as a per-domain map of nameserver selections, each a
+			// nameserver URL or a list of them, like hosts entries.
+			if node, ok := dns.Properties.Get(key); ok {
+				node.Type = "object"
+				node.GoType = ""
+				node.AdditionalProperties = &configschema.Node{
+					AnyOf: []*configschema.Node{
+						{Type: "string"},
+						{Type: "array", Items: &configschema.Node{Type: "string"}},
+					},
+				}
+			}
+		}
+	}
 }
 
 func schemaEnums() map[reflect.Type][]string {
@@ -436,7 +458,7 @@ func runtimeConfigPaths() map[string]bool {
 	schemaType := reflect.TypeOf(configSchema{})
 	for i := 0; i < schemaType.NumField(); i++ {
 		field := schemaType.Field(i)
-		key, _ := jsonTag(field)
+		key, _, _ := jsonTag(field)
 		if key == "" || key == "-" {
 			continue
 		}
@@ -462,7 +484,7 @@ func runtimeConfigPaths() map[string]bool {
 				tunType = tunType.Elem()
 			}
 			for j := 0; j < tunType.NumField(); j++ {
-				subKey, _ := jsonTag(tunType.Field(j))
+				subKey, _, _ := jsonTag(tunType.Field(j))
 				if subKey != "" && subKey != "-" {
 					paths["tun."+subKey] = true
 				}
@@ -520,24 +542,26 @@ func applyConfigAnnotations(properties *configschema.OrderedMap, prefix string) 
 	}
 }
 
-func jsonTag(field reflect.StructField) (string, bool) {
+func jsonTag(field reflect.StructField) (name string, omitempty, asString bool) {
 	tag := field.Tag.Get("json")
 	if tag == "-" {
-		return "-", false
+		return "-", false, false
 	}
-	name := tag
-	omitempty := false
+	name = tag
 	for i, part := range splitTag(tag) {
 		if i == 0 {
 			name = part
 		} else if part == "omitempty" {
 			omitempty = true
+		} else if part == "string" {
+			// encoding/json serialises numbers and booleans as strings.
+			asString = true
 		}
 	}
 	if name == "" {
 		name = field.Name
 	}
-	return name, omitempty
+	return name, omitempty, asString
 }
 
 func splitTag(tag string) []string {

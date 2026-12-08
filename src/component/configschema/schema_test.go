@@ -99,13 +99,26 @@ func TestSchemaMapping(t *testing.T) {
 	expectType("enabled", "boolean")
 	expectType("count", "integer")
 	expectType("ratio", "number")
-	expectType("bytes", "string")
+	// Under a structure-style tag a byte slice is a base64 string or an
+	// integer sequence, whichever the mapping carries.
+	if bytes, _ := node.Properties.Get("bytes"); len(bytes.AnyOf) != 2 ||
+		bytes.AnyOf[0].Type != "string" ||
+		bytes.AnyOf[1].Type != "array" {
+		t.Fatalf("bytes = %+v", bytes)
+	} else if item := bytes.AnyOf[1].Items; item.Type != "integer" ||
+		item.Minimum == nil || *item.Minimum != 0 ||
+		item.Maximum == nil || *item.Maximum != 255 {
+		t.Fatalf("bytes items = %+v", item)
+	}
 	expectType("anything", "")
 	if minimum := expectType("count", "integer").Minimum; minimum == nil || *minimum != 0 {
 		t.Fatalf("unsigned minimum = %v", minimum)
 	}
 	if values := expectType("mode", "string").Enum; !reflect.DeepEqual(values, []string{"first", "second"}) {
 		t.Fatalf("enum = %v", values)
+	}
+	if child, _ := node.Properties.Get("mode"); child.Default != "second" {
+		t.Fatalf("mode default = %v, want second", child.Default)
 	}
 	expectType("text", "string")
 	if format := expectType("prefix", "string").Format; format != "cidr" {
@@ -163,6 +176,140 @@ func TestSchemaYAMLHasNoRequired(t *testing.T) {
 	}
 }
 
+// encoding/json neither requires fields nor renames untagged ones, and it
+// exchanges byte slices as base64 strings.
+func TestSchemaJSON(t *testing.T) {
+	reflector := &Reflector{}
+	node, err := reflector.Schema(struct {
+		Bytes    []byte `json:"bytes"`
+		Count    int    `json:"count,string"`
+		Flag     bool   `json:"flag,string"`
+		Port     int    `json:"port,omitempty"`
+		Untagged string
+	}{}, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(node.Required) != 0 {
+		t.Fatalf("json required = %v", node.Required)
+	}
+	if bytes := mustProperty(t, node, "bytes"); bytes.Type != "string" {
+		t.Fatalf("json bytes type = %q", bytes.Type)
+	}
+	if count := mustProperty(t, node, "count"); count.Type != "string" {
+		t.Fatalf("json \",string\" integer type = %q", count.Type)
+	}
+	if flag := mustProperty(t, node, "flag"); flag.Type != "string" {
+		t.Fatalf("json \",string\" boolean type = %q", flag.Type)
+	}
+	keys := node.Properties.Keys()
+	if !reflect.DeepEqual(keys, []string{"bytes", "count", "flag", "port", "Untagged"}) {
+		t.Fatalf("json property names = %v", keys)
+	}
+}
+
+// yaml.v3 decodes byte slices as integer sequences and durations as duration
+// strings.
+func TestSchemaYAML(t *testing.T) {
+	reflector := &Reflector{}
+	node, err := reflector.Schema(struct {
+		Bytes    []byte        `yaml:"bytes"`
+		Fixed    [4]byte       `yaml:"fixed"`
+		Duration time.Duration `yaml:"duration"`
+	}{}, "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"bytes", "fixed"} {
+		child := mustProperty(t, node, key)
+		if child.Type != "array" || child.Items == nil || child.Items.Type != "integer" ||
+			child.Items.Minimum == nil || child.Items.Maximum == nil {
+			t.Fatalf("yaml %s = %+v", key, child)
+		}
+	}
+	if duration := mustProperty(t, node, "duration"); duration.Type != "string" {
+		t.Fatalf("yaml duration type = %q", duration.Type)
+	}
+}
+
+// yaml.v3 only flattens an embedded struct marked ,inline; the structure
+// decoder only knows ,squash and flattens anonymous fields by itself.
+func TestSchemaEmbedded(t *testing.T) {
+	type inner struct {
+		Value string `val:"value"`
+	}
+	reflector := &Reflector{}
+	implicit, err := reflector.Schema(struct {
+		inner `yaml:"inner"`
+	}{}, "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := implicit.Properties.Get("value"); ok {
+		t.Fatal("yaml flattened an embedded struct without ,inline")
+	}
+	if _, ok := mustProperty(t, implicit, "inner").Properties.Get("value"); !ok {
+		t.Fatal("yaml embedded struct is not a nested property")
+	}
+	inlined, err := reflector.Schema(struct {
+		inner `yaml:",inline"`
+	}{}, "yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := inlined.Properties.Get("value"); !ok {
+		t.Fatal("yaml did not flatten an ,inline embedded struct")
+	}
+	squashed, err := reflector.Schema(struct {
+		Inner inner `val:"inner,squash"`
+	}{}, "val")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := squashed.Properties.Get("value"); !ok {
+		t.Fatal("structure decoder did not squash a ,squash field")
+	}
+	ignored, err := reflector.Schema(struct {
+		Inner inner `val:"inner,inline"`
+	}{}, "val")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ignored.Properties.Get("value"); ok {
+		t.Fatal("structure decoder squashed a field marked ,inline")
+	}
+}
+
+// Named slice and map types recurse safely instead of overflowing.
+func TestSchemaRecursiveContainers(t *testing.T) {
+	type tree []tree
+	type forest map[string]forest
+	reflector := &Reflector{}
+	node, err := reflector.Schema(struct {
+		Tree   tree   `test:"tree"`
+		Forest forest `test:"forest"`
+	}{}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree := mustProperty(t, node, "tree"); tree.Items == nil || tree.Items.GoType != "configschema.tree" {
+		t.Fatalf("recursive slice = %+v", tree)
+	}
+	if forest := mustProperty(t, node, "forest"); forest.AdditionalProperties == nil ||
+		forest.AdditionalProperties.GoType != "configschema.forest" {
+		t.Fatalf("recursive map = %+v", forest)
+	}
+}
+
+func mustProperty(t *testing.T, node *Node, key string) *Node {
+	t.Helper()
+	child, ok := node.Properties.Get(key)
+	if !ok {
+		t.Fatalf("missing property %q", key)
+	}
+	return child
+}
+
 func TestSchemaRecursion(t *testing.T) {
 	type recursive struct {
 		Name string     `test:"name"`
@@ -202,12 +349,26 @@ func TestTitle(t *testing.T) {
 	cases := map[string]string{
 		"mixed-port":      "Mixed port",
 		"dns":             "DNS",
+		"ipv4":            "IPv4",
 		"ipv6":            "IPv6",
 		"sourceIP":        "Source IP",
 		"ipv6-timeout":    "IPv6 timeout",
 		"flatpakApp":      "Flatpak app",
 		"outboundDns":     "Outbound DNS",
 		"external-ui-url": "External UI URL",
+		"uuid":            "UUID",
+		"alterId":         "Alter ID",
+		"alpn":            "ALPN",
+		"quic":            "QUIC",
+		"http":            "HTTP",
+		"https":           "HTTPS",
+		"bpf":             "BPF",
+		"dscp":            "DSCP",
+		"ttl":             "TTL",
+		"lan":             "LAN",
+		"nat":             "NAT",
+		"id":              "ID",
+		"ünicode":         "Ünicode",
 	}
 	for input, want := range cases {
 		if got := Title(input); got != want {

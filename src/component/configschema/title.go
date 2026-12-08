@@ -3,31 +3,43 @@ package configschema
 import "strings"
 
 var knownAcronyms = map[string]string{
+	"ALPN":  "ALPN",
 	"API":   "API",
 	"ASN":   "ASN",
+	"BPF":   "BPF",
 	"CIDR":  "CIDR",
 	"DNS":   "DNS",
 	"DOH":   "DoH",
+	"DSCP":  "DSCP",
 	"ECH":   "ECH",
 	"GEO":   "GEO",
 	"GSO":   "GSO",
+	"HTTP":  "HTTP",
+	"HTTPS": "HTTPS",
 	"ICMP":  "ICMP",
+	"ID":    "ID",
 	"IP":    "IP",
+	"IPV4":  "IPv4",
 	"IPV6":  "IPv6",
+	"LAN":   "LAN",
 	"MAC":   "MAC",
 	"MPTCP": "MPTCP",
 	"MTU":   "MTU",
+	"NAT":   "NAT",
 	"NTP":   "NTP",
+	"QUIC":  "QUIC",
 	"SNI":   "SNI",
 	"TCP":   "TCP",
 	"TFO":   "TFO",
 	"TLS":   "TLS",
+	"TTL":   "TTL",
 	"TUN":   "TUN",
 	"UA":    "UA",
 	"UDP":   "UDP",
 	"UI":    "UI",
 	"UID":   "UID",
 	"URL":   "URL",
+	"UUID":  "UUID",
 }
 
 // Title derives a sentence-case title from a config or JSON key, keeping
@@ -54,13 +66,20 @@ func Title(key string) string {
 				continue
 			}
 			if len(tokens) == 0 {
-				tokens = append(tokens, strings.ToUpper(token[:1])+strings.ToLower(token[1:]))
+				tokens = append(tokens, upperFirstRune(token))
 			} else {
 				tokens = append(tokens, strings.ToLower(token))
 			}
 		}
 	}
 	return strings.Join(tokens, " ")
+}
+
+// upperFirstRune upper-cases the first character and lower-cases the rest,
+// slicing by rune so a multi-byte leading character stays intact.
+func upperFirstRune(value string) string {
+	runes := []rune(value)
+	return strings.ToUpper(string(runes[0])) + strings.ToLower(string(runes[1:]))
 }
 
 func splitCamel(value string) []string {

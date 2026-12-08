@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"reflect"
-	"strings"
 
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/component/configschema"
@@ -29,11 +28,14 @@ func buildConnectionColumns() ([]schemaColumn, error) {
 	metadataType := reflect.TypeOf(C.Metadata{})
 	for i := 0; i < metadataType.NumField(); i++ {
 		field := metadataType.Field(i)
-		key, _ := jsonTag(field)
+		if !field.IsExported() {
+			continue
+		}
+		key, _, asString := jsonTag(field)
 		if key == "" || key == "-" {
 			continue
 		}
-		column, err := connectionColumn(reflector, "metadata."+key, key, field.Type)
+		column, err := connectionColumn(reflector, "metadata."+key, key, field.Type, asString)
 		if err != nil {
 			return nil, err
 		}
@@ -41,11 +43,14 @@ func buildConnectionColumns() ([]schemaColumn, error) {
 		if nested, ok := nestedStruct(field.Type); ok {
 			for j := 0; j < nested.NumField(); j++ {
 				subField := nested.Field(j)
-				subKey, _ := jsonTag(subField)
+				if !subField.IsExported() {
+					continue
+				}
+				subKey, _, subAsString := jsonTag(subField)
 				if subKey == "" || subKey == "-" {
 					continue
 				}
-				subColumn, err := connectionColumn(reflector, "metadata."+key+"."+subKey, key+"."+subKey, subField.Type)
+				subColumn, err := connectionColumn(reflector, "metadata."+key+"."+subKey, key+"."+subKey, subField.Type, subAsString)
 				if err != nil {
 					return nil, err
 				}
@@ -57,11 +62,14 @@ func buildConnectionColumns() ([]schemaColumn, error) {
 	trackerType := reflect.TypeOf(statistic.TrackerInfo{})
 	for i := 0; i < trackerType.NumField(); i++ {
 		field := trackerType.Field(i)
-		key, _ := jsonTag(field)
+		if !field.IsExported() {
+			continue
+		}
+		key, _, asString := jsonTag(field)
 		if key == "" || key == "-" || key == "metadata" {
 			continue
 		}
-		column, err := connectionColumn(reflector, key, key, field.Type)
+		column, err := connectionColumn(reflector, key, key, field.Type, asString)
 		if err != nil {
 			return nil, err
 		}
@@ -70,16 +78,35 @@ func buildConnectionColumns() ([]schemaColumn, error) {
 	return columns, nil
 }
 
-func connectionColumn(reflector *configschema.Reflector, path, key string, fieldType reflect.Type) (schemaColumn, error) {
+func connectionColumn(reflector *configschema.Reflector, path, key string, fieldType reflect.Type, asString bool) (schemaColumn, error) {
 	node, err := columnSchema(reflector, fieldType)
 	if err != nil {
 		return schemaColumn{}, err
 	}
-	title := configschema.Title(key)
-	if annotation, ok := connectionAnnotations[path]; ok && annotation.Title != "" {
-		title = annotation.Title
+	if asString {
+		// The json ",string" option serialises numbers and booleans as
+		// strings, so the column holds a string.
+		node.Type = "string"
+		node.Minimum = nil
+		node.Maximum = nil
 	}
-	return schemaColumn{Key: path, Title: title, Type: node.Type}, nil
+	title := configschema.Title(key)
+	description := ""
+	if annotation, ok := connectionAnnotations[path]; ok {
+		if annotation.Title != "" {
+			title = annotation.Title
+		}
+		if annotation.Description != "" {
+			description = annotation.Description
+		}
+	}
+	return schemaColumn{
+		Key:         path,
+		Title:       title,
+		Description: description,
+		Type:        node.Type,
+		Format:      node.Format,
+	}, nil
 }
 
 func columnSchema(reflector *configschema.Reflector, fieldType reflect.Type) (*configschema.Node, error) {
@@ -93,6 +120,9 @@ func columnSchema(reflector *configschema.Reflector, fieldType reflect.Type) (*c
 	return reflector.Schema(value.Interface(), "json")
 }
 
+// nestedStruct reports the struct to expand into per-field columns. Scalar
+// structs the reflector would describe as one value, like netip types, are
+// left whole.
 func nestedStruct(t reflect.Type) (reflect.Type, bool) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -104,8 +134,7 @@ func nestedStruct(t reflect.Type) (reflect.Type, bool) {
 	case reflect.TypeOf(C.Metadata{}), reflect.TypeOf(statistic.TrackerInfo{}):
 		return nil, false
 	}
-	if strings.HasSuffix(t.String(), ".Prefix") || strings.HasSuffix(t.String(), ".Addr") ||
-		strings.HasSuffix(t.String(), ".AddrPort") {
+	if configschema.ScalarStruct(t) {
 		return nil, false
 	}
 	if t.NumField() == 0 {

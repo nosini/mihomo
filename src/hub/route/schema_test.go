@@ -438,6 +438,76 @@ func TestRuntimePathsResolve(t *testing.T) {
 	}
 }
 
+// Nameserver policies parse as per-domain maps of nameserver selections,
+// and a provider payload lists complete proxy definitions.
+func TestNameserverPolicyAndPayload(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := mustProperty(t, document.Config, "dns")
+	for _, key := range []string{"nameserver-policy", "proxy-server-nameserver-policy"} {
+		node := mustProperty(t, dns, key)
+		if node.Type != "object" {
+			t.Errorf("dns.%s type = %q", key, node.Type)
+		}
+		if node.GoType != "" {
+			t.Errorf("dns.%s go type = %q", key, node.GoType)
+		}
+		value := node.AdditionalProperties
+		if value == nil || len(value.AnyOf) != 2 ||
+			value.AnyOf[0].Type != "string" ||
+			value.AnyOf[1].Type != "array" || value.AnyOf[1].Items == nil || value.AnyOf[1].Items.Type != "string" {
+			t.Errorf("dns.%s additional properties = %+v", key, value)
+		}
+	}
+	proxyProvider, ok := document.Config.Defs.Get("proxy-provider")
+	if !ok {
+		t.Fatal("missing $defs/proxy-provider")
+	}
+	payload := mustProperty(t, proxyProvider, "payload")
+	if payload.Items == nil || payload.Items.Ref != "#/$defs/proxy" {
+		t.Errorf("proxy provider payload items = %+v", payload.Items)
+	}
+}
+
+// The columns must carry their documentation, cover every annotation and
+// serialise json ",string" ports as strings.
+func TestConnectionColumns(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns := map[string]schemaColumn{}
+	for _, column := range document.Connections.Columns {
+		if column.Description == "" {
+			t.Errorf("column %q has no description", column.Key)
+		}
+		columns[column.Key] = column
+	}
+	for path := range connectionAnnotations {
+		if _, ok := columns[path]; !ok {
+			t.Errorf("connection annotation %q matches no column", path)
+		}
+	}
+	if _, ok := columns["metadata.host"]; !ok {
+		t.Error("missing metadata.host column")
+	}
+	for _, key := range []string{"metadata.sourcePort", "metadata.destinationPort", "metadata.inboundPort"} {
+		column, ok := columns[key]
+		if !ok {
+			t.Fatalf("missing column %q", key)
+		}
+		if column.Type != "string" {
+			t.Errorf("%s type = %q, want string", key, column.Type)
+		}
+	}
+	// Column formats survive into the document for editors that use them.
+	if column := columns["metadata.sourceIP"]; column.Format != "ip" {
+		t.Errorf("metadata.sourceIP format = %q, want ip", column.Format)
+	}
+}
+
 func TestUnannotated(t *testing.T) {
 	document, err := buildSchemaDocument()
 	if err != nil {

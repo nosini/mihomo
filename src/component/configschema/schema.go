@@ -50,6 +50,12 @@ type Node struct {
 	Maximum              *float64    `json:"maximum,omitempty"`
 }
 
+var (
+	// Shared bounds so generated nodes can point at one value.
+	minimumZero = 0.0
+	maximumByte = 255.0
+)
+
 // OrderedMap is a string-keyed map that marshals in insertion order, so
 // generated properties keep the order of the Go fields they came from.
 type OrderedMap struct {
@@ -174,6 +180,10 @@ func (r *Reflector) schemaType(t reflect.Type, v reflect.Value, tag string, stac
 		return &Node{Type: "string", Format: "ip-port"}, nil
 	}
 	if t == reflect.TypeOf(time.Duration(0)) {
+		if tag == "yaml" {
+			// yaml.v3 parses durations from duration strings.
+			return &Node{Type: "string"}, nil
+		}
 		// The structure decoder reads durations as plain integers.
 		return &Node{Type: "integer"}, nil
 	}
@@ -204,15 +214,15 @@ func (r *Reflector) schemaType(t reflect.Type, v reflect.Value, tag string, stac
 		return &Node{Type: "string"}, nil
 	case reflect.Slice, reflect.Array:
 		if t.Elem().Kind() == reflect.Uint8 {
-			return &Node{Type: "string"}, nil
+			return byteSchema(t.Kind(), tag), nil
 		}
-		item, err := r.schemaType(t.Elem(), reflect.Value{}, tag, stack)
+		item, err := r.elemSchema(t, t.Elem(), tag, stack)
 		if err != nil {
 			return nil, err
 		}
 		return &Node{Type: "array", Items: item}, nil
 	case reflect.Map:
-		value, err := r.schemaType(t.Elem(), reflect.Value{}, tag, stack)
+		value, err := r.elemSchema(t, t.Elem(), tag, stack)
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +270,7 @@ func (r *Reflector) addField(node *Node, properties *OrderedMap, required *[]str
 	if field.PkgPath != "" && !field.Anonymous {
 		return nil
 	}
-	name, omitempty, squash, skip := parseTag(field, tag)
+	name, omitempty, squash, asString, skip := parseTag(field, tag)
 	if skip {
 		return nil
 	}
@@ -269,7 +279,9 @@ func (r *Reflector) addField(node *Node, properties *OrderedMap, required *[]str
 	for fieldType.Kind() == reflect.Pointer {
 		fieldType = fieldType.Elem()
 	}
-	if field.Anonymous && fieldType.Kind() == reflect.Struct {
+	if field.Anonymous && fieldType.Kind() == reflect.Struct && tag != "yaml" && !isScalarStruct(fieldType) {
+		// The structure decoder and encoding/json flatten anonymous struct
+		// fields into their properties; yaml.v3 needs an explicit ,inline.
 		squash = true
 	}
 	if squash && fieldType.Kind() == reflect.Struct {
@@ -308,42 +320,78 @@ func (r *Reflector) addField(node *Node, properties *OrderedMap, required *[]str
 	if err != nil {
 		return err
 	}
+	if asString {
+		// A json ",string" option serialises numbers and booleans as
+		// strings, so the value is a string.
+		child.Type = "string"
+		child.Minimum = nil
+		child.Maximum = nil
+	}
 	if child.Title == "" {
 		child.Title = Title(name)
 	}
 	setDefault(child, field.Type, fieldValue)
 	properties.Set(name, child)
-	if tag != "yaml" && !omitempty && !contains(*required, name) {
+	// Only the structure decoder rejects a missing non-omitempty field;
+	// yaml.v3 and encoding/json fill in the zero value.
+	if tag != "yaml" && tag != "json" && !omitempty && !contains(*required, name) {
 		*required = append(*required, name)
 	}
 	return nil
 }
 
-func parseTag(field reflect.StructField, tag string) (name string, omitempty, squash, skip bool) {
+// parseTag reads one field's name and options as the decoder for tag
+// understands them. "yaml" and "json" have their own rules; every other tag
+// follows common/structure's decoder, which squashes anonymous structs,
+// recognises only the ,squash option, requires non-omitempty fields and
+// matches keys case-insensitively, so untagged fields are named like yaml's
+// lowercase convention.
+func parseTag(field reflect.StructField, tag string) (name string, omitempty, squash, asString, skip bool) {
 	raw := field.Tag.Get(tag)
 	if raw == "-" {
-		return "", false, false, true
+		return "", false, false, false, true
 	}
-	parts := strings.Split(raw, ",")
-	if raw == "" {
-		return strings.ToLower(field.Name), false, false, false
-	}
-	name = parts[0]
-	if name == "" {
-		name = strings.ToLower(field.Name)
-	}
-	if name == "-" {
-		return "", false, false, true
-	}
-	for _, option := range parts[1:] {
-		switch option {
-		case "omitempty":
-			omitempty = true
-		case "squash", "inline":
-			squash = true
+	name = field.Name
+	untagged := func() {
+		// yaml.v3 keys untagged fields by their lowercased name; the
+		// structure decoder matches the Go name case-insensitively, so the
+		// lowercase form describes both. encoding/json keeps the Go name.
+		if tag != "json" {
+			name = strings.ToLower(name)
 		}
 	}
-	return name, omitempty, squash, false
+	if raw != "" {
+		parts := strings.Split(raw, ",")
+		if parts[0] == "-" {
+			return "", false, false, false, true
+		}
+		if parts[0] != "" {
+			name = parts[0]
+		} else {
+			untagged()
+		}
+		for _, option := range parts[1:] {
+			switch option {
+			case "omitempty":
+				omitempty = true
+			case "squash":
+				if tag != "yaml" && tag != "json" {
+					squash = true
+				}
+			case "inline":
+				if tag == "yaml" {
+					squash = true
+				}
+			case "string":
+				if tag == "json" {
+					asString = true
+				}
+			}
+		}
+	} else {
+		untagged()
+	}
+	return name, omitempty, squash, asString, false
 }
 
 func contains(values []string, value string) bool {
@@ -355,8 +403,47 @@ func contains(values []string, value string) bool {
 	return false
 }
 
+// byteSchema describes a byte slice or array as the decoder for tag accepts
+// it. common/structure takes a base64 string or an integer sequence, yaml.v3
+// decodes a plain integer sequence, encoding/json exchanges base64 strings,
+// and fixed-size arrays are integer sequences under every decoder.
+func byteSchema(kind reflect.Kind, tag string) *Node {
+	byteItem := &Node{Type: "integer", Minimum: &minimumZero, Maximum: &maximumByte}
+	if kind == reflect.Array || tag == "yaml" {
+		return &Node{Type: "array", Items: byteItem}
+	}
+	if tag == "json" {
+		return &Node{Type: "string"}
+	}
+	return &Node{AnyOf: []*Node{
+		{Type: "string"},
+		{Type: "array", Items: byteItem},
+	}}
+}
+
+// elemSchema describes a container's element while tracking the named
+// container type against recursion, so a self-referential definition falls
+// back to x-go-type instead of overflowing the stack.
+func (r *Reflector) elemSchema(container, elem reflect.Type, tag string, stack map[reflect.Type]bool) (*Node, error) {
+	if container.Name() == "" {
+		return r.schemaType(elem, reflect.Value{}, tag, stack)
+	}
+	if stack[container] {
+		return fallback(container), nil
+	}
+	stack[container] = true
+	defer delete(stack, container)
+	return r.schemaType(elem, reflect.Value{}, tag, stack)
+}
+
 func fallback(t reflect.Type) *Node {
 	return &Node{GoType: t.String()}
+}
+
+// ScalarStruct reports whether t is a struct the reflector describes as one
+// scalar value rather than an object.
+func ScalarStruct(t reflect.Type) bool {
+	return isScalarStruct(t)
 }
 
 func implementsTextUnmarshaler(t reflect.Type) bool {
@@ -421,11 +508,16 @@ func enumText(v reflect.Value) (string, bool) {
 	if !v.CanInterface() {
 		return "", false
 	}
-	if marshaler, ok := v.Interface().(encoding.TextMarshaler); ok {
+	value := v.Interface()
+	if marshaler, ok := value.(encoding.TextMarshaler); ok {
 		text, err := marshaler.MarshalText()
 		return string(text), err == nil
 	}
-	encoded, err := json.Marshal(v.Interface())
+	if stringer, ok := value.(fmt.Stringer); ok {
+		// Integer enums usually implement only String.
+		return stringer.String(), true
+	}
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		return "", false
 	}
