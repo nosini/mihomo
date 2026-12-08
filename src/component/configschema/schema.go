@@ -47,6 +47,7 @@ type Node struct {
 	Runtime              bool        `json:"x-runtime,omitempty"`
 	RuleTypes            []RuleType  `json:"x-rule-types,omitempty"`
 	Minimum              *float64    `json:"minimum,omitempty"`
+	Maximum              *float64    `json:"maximum,omitempty"`
 }
 
 // OrderedMap is a string-keyed map that marshals in insertion order, so

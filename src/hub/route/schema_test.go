@@ -387,6 +387,57 @@ func checkEnumDefaults(t *testing.T, seen map[*configschema.Node]bool, node *con
 	}
 }
 
+// Every path marked x-runtime must be a property of the config schema, or
+// the dashboard would offer a control PATCH /configs cannot fill.
+func TestRuntimePathsResolve(t *testing.T) {
+	document, err := buildSchemaDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := runtimeConfigPaths()
+	if len(paths) == 0 {
+		t.Fatal("no runtime paths")
+	}
+	for path := range paths {
+		current := document.Config
+		found := true
+		for _, part := range strings.Split(path, ".") {
+			child, ok := current.Properties.Get(part)
+			if !ok {
+				t.Errorf("runtime path %q has no config property %q", path, part)
+				found = false
+				break
+			}
+			current = child
+		}
+		if found && !current.Runtime {
+			t.Errorf("runtime path %q was not marked x-runtime", path)
+		}
+	}
+	// Keys PATCH /configs accepts but the schema deliberately leaves alone.
+	for _, path := range []string{"tuic-server", "ss-config", "vmess-config", "sniffing", "tcptun-config", "udptun-config"} {
+		if paths[path] {
+			t.Errorf("%q must not be a runtime path", path)
+		}
+	}
+	for _, path := range []string{"tuic-server", "ss-config", "vmess-config"} {
+		if mustPath(t, document.Config, path).Runtime {
+			t.Errorf("%q is marked x-runtime", path)
+		}
+	}
+	// Ports are bounded so a dashboard cannot tear down a listener with an
+	// invalid value.
+	for _, key := range []string{"port", "socks-port", "redir-port", "tproxy-port", "mixed-port"} {
+		node := mustProperty(t, document.Config, key)
+		if node.Minimum == nil || *node.Minimum != 0 {
+			t.Errorf("%s minimum = %v", key, node.Minimum)
+		}
+		if node.Maximum == nil || *node.Maximum != 65535 {
+			t.Errorf("%s maximum = %v", key, node.Maximum)
+		}
+	}
+}
+
 func TestUnannotated(t *testing.T) {
 	document, err := buildSchemaDocument()
 	if err != nil {

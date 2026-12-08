@@ -356,6 +356,16 @@ func overrideConfigProperties(properties *configschema.OrderedMap) {
 	setRefArray("listeners", "#/$defs/listener")
 	setRefArray("rules", "#/$defs/rule")
 
+	// Listener ports; PATCH /configs rebuilds the listener on the new value,
+	// so an out-of-range port would close a working one.
+	zero, maxPort := 0.0, 65535.0
+	for _, key := range []string{"port", "socks-port", "redir-port", "tproxy-port", "mixed-port"} {
+		if node, ok := properties.Get(key); ok {
+			node.Minimum = &zero
+			node.Maximum = &maxPort
+		}
+	}
+
 	if node, ok := properties.Get("proxy-providers"); ok {
 		node.AdditionalProperties = &configschema.Node{Ref: "#/$defs/proxy-provider"}
 	}
@@ -428,6 +438,22 @@ func runtimeConfigPaths() map[string]bool {
 		field := schemaType.Field(i)
 		key, _ := jsonTag(field)
 		if key == "" || key == "-" {
+			continue
+		}
+		switch key {
+		case "tuic-server":
+			// GET /configs reports an empty object while the TUIC listener
+			// is stopped, so editing the reported values would wipe the
+			// saved listen address, certificate and private key.
+			continue
+		case "sniffing", "tcptun-config", "udptun-config":
+			// PATCH /configs accepts these keys, but the config schema has
+			// no property for them (sniffer.enable covers sniffing).
+			continue
+		case "ss-config", "vmess-config":
+			// GET /configs returns the listener state as JSON, not the
+			// ss:// or vmess:// URL PATCH expects, so they do not round
+			// trip.
 			continue
 		}
 		if key == "tun" {
