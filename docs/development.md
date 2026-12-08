@@ -129,18 +129,22 @@ The external controller's schema endpoint is
 `patches/0010-controller-schema.patch` with `src/hub/route/schema*.go`, the
 generic reflector in `src/component/configschema`, and the option-type tables in
 `src/adapter/schema_types.go`, `src/adapter/outboundgroup/schema_types.go`,
-`src/listener/schema_types.go` and `src/rules/schema_types.go`. The endpoint
-reflects over the config, proxy, proxy-group, listener, provider and rule
-options at runtime, so it follows build-tag stubs and new fields without a
-separate list. Drift tests parse `ParseProxy`, `ParseProxyGroup`,
-`ParseListener` and `ParseRule` with `go/parser` and compare their cases with
-those tables; an upstream update that adds or renames a type fails the tests
-until the table and its documentation are updated.
+`src/listener/schema_types.go` and `src/rules/schema_types.go`, plus the
+provider schemas in `src/adapter/provider/schema.go` and
+`src/rules/provider/schema.go`. The endpoint reflects over the config, proxy,
+proxy-group, listener and provider options at runtime, so it follows build-tag
+stubs and new fields without a separate list; the rule types are the
+exception, a hand-written drift-tested table in `src/rules/schema_types.go`.
+Drift tests parse `ParseProxy`, `ParseProxyGroup`, `ParseListener`,
+`ParseRule` and the provider parsers with `go/parser` and compare their cases
+with those tables; an upstream update that adds or renames a type fails the
+tests until the table and its documentation are updated.
 The document's `navigation` list (`src/hub/route/schema_navigation.go`) gives
 dashboards their page order, the order of the settings sections, and status
 pages for endpoints such as `/process-lookup`; its tests require every section
 holding a runtime setting to be listed and every status page to name a GET
-status endpoint.
+status endpoint. The JSON contract of the document, its redirects and its
+caching behavior are described in [the schema endpoint](schema.md).
 
 ## Releases
 
