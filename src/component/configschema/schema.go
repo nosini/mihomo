@@ -320,9 +320,10 @@ func (r *Reflector) addField(node *Node, properties *OrderedMap, required *[]str
 	if err != nil {
 		return err
 	}
+	// encoding/json honours ",string" only on string, number and boolean
+	// fields, where it exchanges the JSON encoding of the value as a string.
+	asString = asString && isJSONStringable(fieldType.Kind())
 	if asString {
-		// A json ",string" option serialises numbers and booleans as
-		// strings, so the value is a string.
 		child.Type = "string"
 		child.Minimum = nil
 		child.Maximum = nil
@@ -331,6 +332,13 @@ func (r *Reflector) addField(node *Node, properties *OrderedMap, required *[]str
 		child.Title = Title(name)
 	}
 	setDefault(child, field.Type, fieldValue)
+	if asString && child.Default != nil && len(child.Enum) == 0 {
+		encoded, err := json.Marshal(child.Default)
+		if err != nil {
+			return fmt.Errorf("%s default: %w", name, err)
+		}
+		child.Default = string(encoded)
+	}
 	properties.Set(name, child)
 	// Only the structure decoder rejects a missing non-omitempty field;
 	// yaml.v3 and encoding/json fill in the zero value.
@@ -392,6 +400,17 @@ func parseTag(field reflect.StructField, tag string) (name string, omitempty, sq
 		untagged()
 	}
 	return name, omitempty, squash, asString, false
+}
+
+func isJSONStringable(kind reflect.Kind) bool {
+	switch kind {
+	case reflect.String, reflect.Bool,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }
 
 func contains(values []string, value string) bool {

@@ -206,6 +206,31 @@ func TestSchemaJSON(t *testing.T) {
 	if !reflect.DeepEqual(keys, []string{"bytes", "count", "flag", "port", "Untagged"}) {
 		t.Fatalf("json property names = %v", keys)
 	}
+
+	// A ",string" default is the string encoding/json exchanges, and the
+	// option is ignored on kinds encoding/json does not quote.
+	count := 7
+	node, err = reflector.Schema(struct {
+		Count *int     `json:"count,string"`
+		Flag  bool     `json:"flag,string"`
+		Name  string   `json:"name,string"`
+		List  []string `json:"list,string"`
+	}{Count: &count, Flag: true, Name: "a"}, "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := mustProperty(t, node, "count"); count.Default != "7" {
+		t.Fatalf("json \",string\" integer default = %#v", count.Default)
+	}
+	if flag := mustProperty(t, node, "flag"); flag.Default != "true" {
+		t.Fatalf("json \",string\" boolean default = %#v", flag.Default)
+	}
+	if name := mustProperty(t, node, "name"); name.Default != `"a"` {
+		t.Fatalf("json \",string\" string default = %#v", name.Default)
+	}
+	if list := mustProperty(t, node, "list"); list.Type != "array" {
+		t.Fatalf("json \",string\" on a slice changed its type to %q", list.Type)
+	}
 }
 
 // yaml.v3 decodes byte slices as integer sequences and durations as duration
