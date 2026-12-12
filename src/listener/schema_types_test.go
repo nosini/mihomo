@@ -3,6 +3,7 @@ package listener
 import (
 	"go/ast"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"path/filepath"
 	"reflect"
@@ -31,27 +32,27 @@ func TestListenerOptionTypesMatchParser(t *testing.T) {
 }
 
 // ListenerOptionTypes hand-copies the defaults each parser case seeds its
-// option with; a key the table forgot or no longer initialises shows up here.
+// option with; a key the table forgot, no longer initialises or initialises to
+// a different value shows up here. Both sides are compared as source
+// expressions, so the table must spell each default the way the parser does.
 func TestListenerOptionDefaultsMatchParser(t *testing.T) {
 	parserDefaults := parseListenerDefaults(t)
 	if len(parserDefaults) == 0 {
 		t.Fatal("no listener defaults found in ParseListener")
 	}
+	tableDefaults := tableListenerDefaults(t)
 	for _, option := range ListenerOptionTypes() {
 		want, ok := parserDefaults[option.Name]
 		if !ok {
 			continue
 		}
-		value := reflect.ValueOf(option.Value)
-		for value.Kind() == reflect.Pointer {
-			if value.IsNil() {
-				break
-			}
-			value = value.Elem()
+		got, ok := tableDefaults[option.Name]
+		if !ok {
+			t.Errorf("%s: the table does not build its option from a composite literal like ParseListener does", option.Name)
+			continue
 		}
-		got := nonZeroFields(value)
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("%s defaults = %v, want %v", option.Name, got, want)
+			t.Errorf("%s defaults = %v, want %v", option.Name, sortedListenerMap(got), sortedListenerMap(want))
 		}
 	}
 }
@@ -77,26 +78,27 @@ func parseListenerCases(t *testing.T) map[string]string {
 	return result
 }
 
-// parseListenerDefaults maps each case name to the keys its option composite
-// literal initialises, the defaults the schema must copy.
-func parseListenerDefaults(t *testing.T) map[string][]string {
+// parseListenerDefaults maps each case name to the fields its option
+// composite literal initialises and their values, the defaults the schema must
+// copy.
+func parseListenerDefaults(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	fn := findParseListener(t)
 	constructors := listenerConstructorTypes(t)
 
 	typeSwitch := findListenerTypeSwitch(t, fn.Body)
-	result := make(map[string][]string)
+	result := make(map[string]map[string]string)
 	for _, stmt := range typeSwitch.Body.List {
 		clause, ok := stmt.(*ast.CaseClause)
 		if !ok {
 			continue
 		}
-		keys := listenerCaseDefaultKeys(t, fn.Body, clause.Body, constructors)
-		if keys == nil {
+		defaults := listenerCaseDefaults(t, fn.Body, clause.Body, constructors)
+		if defaults == nil {
 			continue
 		}
 		for _, expr := range clause.List {
-			result[listenerStringCase(t, expr)] = keys
+			result[listenerStringCase(t, expr)] = defaults
 		}
 	}
 	return result
@@ -161,22 +163,21 @@ func listenerCaseType(t *testing.T, body ast.Node, caseBody []ast.Stmt, construc
 	return listenerCaseInfo(t, caseBody, constructors).typeName
 }
 
-// listenerCaseDefaultKeys reports the keys the case's option composite
-// literal initialises, or nil when the option comes from a constructor whose
-// initialisation the test cannot read.
-func listenerCaseDefaultKeys(t *testing.T, body ast.Node, caseBody []ast.Stmt, constructors map[string]string) []string {
+// listenerCaseDefaults reports the fields the case's option composite literal
+// initialises and their values, or nil when the option comes from a
+// constructor whose initialisation the test cannot read.
+func listenerCaseDefaults(t *testing.T, body ast.Node, caseBody []ast.Stmt, constructors map[string]string) map[string]string {
 	t.Helper()
 	info := listenerCaseInfo(t, caseBody, constructors)
 	if !info.fromLiteral {
 		return nil
 	}
-	sort.Strings(info.keys)
-	return info.keys
+	return info.defaults
 }
 
 type listenerCaseInfoResult struct {
 	typeName    string
-	keys        []string
+	defaults    map[string]string
 	fromLiteral bool
 }
 
@@ -189,9 +190,9 @@ func listenerCaseInfo(t *testing.T, caseBody []ast.Stmt, constructors map[string
 			if !ok || !isListenerDecodeCall(call) || result.typeName != "" {
 				return true
 			}
-			keys, typeName, fromLiteral := listenerDecodeLiteral(t, caseBody, call.Args[1], constructors)
+			defaults, typeName, fromLiteral := listenerDecodeLiteral(t, caseBody, call.Args[1], constructors)
 			result.typeName = normalizeListenerType(typeName, constructors)
-			result.keys = keys
+			result.defaults = defaults
 			result.fromLiteral = fromLiteral
 			return true
 		})
@@ -204,21 +205,21 @@ func listenerCaseInfo(t *testing.T, caseBody []ast.Stmt, constructors map[string
 
 // listenerDecodeLiteral resolves the type of the value passed to
 // decoder.Decode and, when that value comes from a composite literal, the
-// keys that literal initialises.
-func listenerDecodeLiteral(t *testing.T, caseBody []ast.Stmt, arg ast.Expr, constructors map[string]string) ([]string, string, bool) {
+// fields that literal initialises.
+func listenerDecodeLiteral(t *testing.T, caseBody []ast.Stmt, arg ast.Expr, constructors map[string]string) (map[string]string, string, bool) {
 	t.Helper()
 	target := arg
 	if unary, ok := target.(*ast.UnaryExpr); ok {
 		target = unary.X
 	}
 	if lit, ok := target.(*ast.CompositeLit); ok {
-		return literalKeys(lit), listenerExprString(lit.Type), true
+		return literalFields(lit), listenerExprString(lit.Type), true
 	}
 	ident, ok := target.(*ast.Ident)
 	if !ok {
 		t.Fatalf("decoder.Decode target %v is not a variable", arg)
 	}
-	var keys []string
+	var defaults map[string]string
 	var typeName string
 	fromLiteral := false
 	for _, stmt := range caseBody {
@@ -237,7 +238,7 @@ func listenerDecodeLiteral(t *testing.T, caseBody []ast.Stmt, arg ast.Expr, cons
 			}
 			switch value := rhs.(type) {
 			case *ast.CompositeLit:
-				keys = literalKeys(value)
+				defaults = literalFields(value)
 				typeName = listenerExprString(value.Type)
 				fromLiteral = true
 			case *ast.CallExpr:
@@ -253,21 +254,86 @@ func listenerDecodeLiteral(t *testing.T, caseBody []ast.Stmt, arg ast.Expr, cons
 	if typeName == "" {
 		t.Fatalf("no assignment builds the value decoded into %q", ident.Name)
 	}
-	return keys, typeName, fromLiteral
+	return defaults, typeName, fromLiteral
 }
 
-func literalKeys(lit *ast.CompositeLit) []string {
-	var keys []string
+// literalFields maps each field a keyed composite literal sets to the
+// normalised source of its value.
+func literalFields(lit *ast.CompositeLit) map[string]string {
+	fields := make(map[string]string)
 	for _, element := range lit.Elts {
 		keyValue, ok := element.(*ast.KeyValueExpr)
 		if !ok {
 			continue
 		}
 		if key, ok := keyValue.Key.(*ast.Ident); ok {
-			keys = append(keys, key.Name)
+			fields[key.Name] = exprSource(keyValue.Value)
 		}
 	}
-	return keys
+	return fields
+}
+
+// exprSource prints an expression in full, including the elements of
+// composite literals, with comments and source positions dropped.
+func exprSource(expr ast.Expr) string {
+	var out strings.Builder
+	if err := printer.Fprint(&out, token.NewFileSet(), expr); err != nil {
+		panic(err)
+	}
+	return out.String()
+}
+
+// tableListenerDefaults reads schema_types.go and maps each listener type
+// whose option is a composite literal to the fields that literal sets.
+func tableListenerDefaults(t *testing.T) map[string]map[string]string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "schema_types.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if f, ok := decl.(*ast.FuncDecl); ok && f.Name.Name == "ListenerOptionTypes" {
+			fn = f
+			break
+		}
+	}
+	if fn == nil {
+		t.Fatal("ListenerOptionTypes not found in schema_types.go")
+	}
+	result := make(map[string]map[string]string)
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		lit, ok := node.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		entry := literalFields(lit)
+		name, ok := entry["Name"]
+		if !ok {
+			return true
+		}
+		var value ast.Expr
+		for _, element := range lit.Elts {
+			if keyValue, ok := element.(*ast.KeyValueExpr); ok {
+				if key, ok := keyValue.Key.(*ast.Ident); ok && key.Name == "Value" {
+					value = keyValue.Value
+				}
+			}
+		}
+		if unary, ok := value.(*ast.UnaryExpr); ok {
+			value = unary.X
+		}
+		if option, ok := value.(*ast.CompositeLit); ok {
+			unquoted, err := strconv.Unquote(name)
+			if err != nil {
+				t.Fatalf("listener name %s is not a string literal", name)
+			}
+			result[unquoted] = literalFields(option)
+		}
+		return false
+	})
+	return result
 }
 
 // isListenerDecodeCall reports whether call is decoder.Decode(...).
@@ -304,26 +370,6 @@ func listenerConstructorTypes(t *testing.T) map[string]string {
 		}
 	}
 	return result
-}
-
-// nonZeroFields lists the exported fields the value initialises to non-zero.
-func nonZeroFields(value reflect.Value) []string {
-	var fields []string
-	if !value.IsValid() || value.Kind() != reflect.Struct {
-		return nil
-	}
-	valueType := value.Type()
-	for i := 0; i < valueType.NumField(); i++ {
-		field := valueType.Field(i)
-		if !field.IsExported() || field.Anonymous {
-			continue
-		}
-		if !value.Field(i).IsZero() {
-			fields = append(fields, field.Name)
-		}
-	}
-	sort.Strings(fields)
-	return fields
 }
 
 func normalizeListenerType(name string, constructors map[string]string) string {

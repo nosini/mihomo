@@ -51,9 +51,9 @@ func TestRuleTypesMatchParser(t *testing.T) {
 	}
 	// Rules whose parser case reads the params list must document it; the
 	// others must not offer a param that is silently ignored.
-	for name, accepts := range wantParams {
-		if !slicesEqual(params[name], accepts) {
-			t.Errorf("%s params = %v, want %v", name, params[name], accepts)
+	for name := range want {
+		if !slicesEqual(params[name], wantParams[name]) {
+			t.Errorf("%s params = %v, want %v", name, params[name], wantParams[name])
 		}
 	}
 }
