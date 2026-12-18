@@ -19,8 +19,8 @@ This build of [Mihomo](https://github.com/MetaCubeX/mihomo) adds:
   on. New mappings are saved to `cache.db` in the background, so new hostnames
   and connections no longer queue behind each write.
 
-Connection statistics and TLS hostname discovery stay on their own branches and
-are not part of `main`.
+Connection statistics, TLS hostname discovery and the controller schema
+endpoint stay on their own branches and are not part of `main`.
 
 ## Install on openSUSE Tumbleweed
 
