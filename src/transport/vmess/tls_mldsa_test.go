@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/component/ca"
+
+	"github.com/metacubex/tls"
 )
 
 type mldsaCert struct {
@@ -69,8 +72,9 @@ func (c *mldsaCert) keyPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 }
 
-// The server is Go's own TLS, as in sing-box: ML-DSA-87 certificates in both
-// directions, and a key exchange the client only reaches by a retry.
+// Servers are Go's own TLS, as in sing-box, and the TLS of mihomo's listeners.
+// Both use ML-DSA-87 certificates in both directions and a key exchange the
+// client only reaches by a retry.
 func TestStreamTLSConnMLDSA(t *testing.T) {
 	root := newMLDSACert(t, "root", nil, 0)
 	otherRoot := newMLDSACert(t, "other root", nil, 0)
@@ -78,18 +82,45 @@ func TestStreamTLSConnMLDSA(t *testing.T) {
 	client := newMLDSACert(t, "client.example", root, x509.ExtKeyUsageClientAuth)
 	otherClient := newMLDSACert(t, "client.example", otherRoot, x509.ExtKeyUsageClientAuth)
 
-	clientCAs := x509.NewCertPool()
-	clientCAs.AddCert(root.cert)
-	serverConfig := &stdtls.Config{
-		MinVersion:       stdtls.VersionTLS13,
-		CurvePreferences: []stdtls.CurveID{stdtls.SecP384r1MLKEM1024},
-		Certificates:     []stdtls.Certificate{{Certificate: [][]byte{server.cert.Raw}, PrivateKey: server.key}},
-		ClientAuth:       stdtls.RequireAndVerifyClientCert,
-		ClientCAs:        clientCAs,
+	clientCAs, err := ca.LoadCertificates(root.pem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadCert, err := ca.NewTLSKeyPairLoader(server.pem, server.keyPEM(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listenerCert, err := loadCert()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type handshaker interface {
+		net.Conn
+		Handshake() error
+	}
+	servers := map[string]func(net.Conn) handshaker{
+		"Go server": func(conn net.Conn) handshaker {
+			return stdtls.Server(conn, &stdtls.Config{
+				MinVersion:       stdtls.VersionTLS13,
+				CurvePreferences: []stdtls.CurveID{stdtls.SecP384r1MLKEM1024},
+				Certificates:     []stdtls.Certificate{{Certificate: [][]byte{server.cert.Raw}, PrivateKey: server.key}},
+				ClientAuth:       stdtls.RequireAndVerifyClientCert,
+				ClientCAs:        clientCAs,
+			})
+		},
+		"mihomo server": func(conn net.Conn) handshaker {
+			return tls.Server(conn, &tls.Config{
+				MinVersion:       tls.VersionTLS13,
+				CurvePreferences: []tls.CurveID{tls.SecP384r1MLKEM1024},
+				Certificates:     []tls.Certificate{*listenerCert},
+				ClientAuth:       tls.RequireAndVerifyClientCert,
+				ClientCAs:        clientCAs,
+			})
+		},
 	}
 
 	// connect returns the client's and the server's result of one exchange.
-	connect := func(t *testing.T, clientCert *mldsaCert) (clientErr, serverErr error) {
+	connect := func(t *testing.T, newServer func(net.Conn) handshaker, clientCert *mldsaCert, cfg TLSConfig) (clientErr, serverErr error) {
 		t.Helper()
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -105,7 +136,7 @@ func TestStreamTLSConnMLDSA(t *testing.T) {
 			}
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-			tlsConn := stdtls.Server(conn, serverConfig)
+			tlsConn := newServer(conn)
 			if err = tlsConn.Handshake(); err == nil {
 				_, err = tlsConn.Write([]byte("ok"))
 			}
@@ -117,11 +148,9 @@ func TestStreamTLSConnMLDSA(t *testing.T) {
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-		tlsConn, err := StreamTLSConn(context.Background(), conn, &TLSConfig{
-			Host:        "server.example",
-			Certificate: clientCert.pem,
-			PrivateKey:  clientCert.keyPEM(t),
-		})
+		cfg.Host = "server.example"
+		cfg.Certificate, cfg.PrivateKey = clientCert.pem, clientCert.keyPEM(t)
+		tlsConn, err := StreamTLSConn(context.Background(), conn, &cfg)
 		if err == nil {
 			// A TLS 1.3 client learns of a rejected certificate on its first read.
 			_, err = io.ReadFull(tlsConn, make([]byte, 2))
@@ -130,23 +159,38 @@ func TestStreamTLSConnMLDSA(t *testing.T) {
 		return err, <-done
 	}
 
-	t.Cleanup(ca.ResetCertificate)
-	t.Run("unknown server CA is rejected", func(t *testing.T) {
-		if clientErr, serverErr := connect(t, client); clientErr == nil || serverErr == nil {
-			t.Fatalf("client error = %v, server error = %v; want both to fail", clientErr, serverErr)
-		}
-	})
-	if err := ca.AddCertificate(root.pem); err != nil {
-		t.Fatal(err)
+	for name, newServer := range servers {
+		t.Run(name, func(t *testing.T) {
+			ca.ResetCertificate()
+			t.Cleanup(ca.ResetCertificate)
+			var unknownCA x509.UnknownAuthorityError
+			clientErr, serverErr := connect(t, newServer, client, TLSConfig{})
+			if !errors.As(clientErr, &unknownCA) || serverErr == nil {
+				t.Fatalf("unknown server CA: client error = %v, server error = %v", clientErr, serverErr)
+			}
+			// A pinned certificate needs no CA.
+			fingerprint := TLSConfig{FingerPrint: ca.CalculateFingerprint(server.cert.Raw)}
+			if clientErr, serverErr = connect(t, newServer, client, fingerprint); clientErr != nil || serverErr != nil {
+				t.Fatalf("fingerprint: client error = %v, server error = %v", clientErr, serverErr)
+			}
+
+			if err := ca.AddCertificate(root.pem); err != nil {
+				t.Fatal(err)
+			}
+			if clientErr, serverErr = connect(t, newServer, client, TLSConfig{}); clientErr != nil || serverErr != nil {
+				t.Fatalf("mutual authentication: client error = %v, server error = %v", clientErr, serverErr)
+			}
+			if clientErr, serverErr = connect(t, newServer, client, TLSConfig{NameCertVerify: "server.example"}); clientErr != nil || serverErr != nil {
+				t.Fatalf("name-cert-verify: client error = %v, server error = %v", clientErr, serverErr)
+			}
+			var wrongName x509.HostnameError
+			if clientErr, _ = connect(t, newServer, client, TLSConfig{NameCertVerify: "other.example"}); !errors.As(clientErr, &wrongName) {
+				t.Fatalf("wrong name-cert-verify: client error = %v; want a hostname error", clientErr)
+			}
+			clientErr, serverErr = connect(t, newServer, otherClient, TLSConfig{})
+			if clientErr == nil || !errors.As(serverErr, &unknownCA) {
+				t.Fatalf("client certificate from another CA: client error = %v, server error = %v", clientErr, serverErr)
+			}
+		})
 	}
-	t.Run("mutual authentication", func(t *testing.T) {
-		if clientErr, serverErr := connect(t, client); clientErr != nil || serverErr != nil {
-			t.Fatalf("client error = %v, server error = %v", clientErr, serverErr)
-		}
-	})
-	t.Run("client certificate from another CA is rejected", func(t *testing.T) {
-		if clientErr, serverErr := connect(t, otherClient); clientErr == nil || serverErr == nil {
-			t.Fatalf("client error = %v, server error = %v; want both to fail", clientErr, serverErr)
-		}
-	})
 }

@@ -132,7 +132,8 @@ library's `go1.27-stdx509` branch, a port of Go 1.27's crypto/tls that is not in
 a release yet. A `replace` is needed because the branch has no version tag, and
 its pseudo-version sorts below the tagged release upstream requires. When
 upstream changes its version of the library, the patch no longer applies. Drop
-it then if the new version supports ML-DSA (the test still has to pass);
+it then if the new version supports ML-DSA (the test still has to pass, with Go
+1.27 or later; on an older Go it always fails);
 otherwise check that the pinned commit has the new version's fixes and refresh
 the patch with `go mod tidy`.
 

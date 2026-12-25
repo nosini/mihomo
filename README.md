@@ -19,7 +19,7 @@ This build of [Mihomo](https://github.com/MetaCubeX/mihomo) adds:
   on. New mappings are saved to `cache.db` in the background, so new hostnames
   and connections no longer queue behind each write.
 - ML-DSA certificates for TLS servers and clients, such as a VLESS server with
-  client certificates, when built with Go 1.27 or later.
+  client certificates. Builds need Go 1.27 or later for this.
 
 Connection statistics, TLS hostname discovery and the controller schema
 endpoint stay on their own branches and are not part of `main`.
@@ -49,7 +49,8 @@ configuration and enabling them.
 ## Build from source
 
 Install Git, Python 3, make and a Go toolchain supported by the pinned upstream
-source. The current source has been built and tested with Go 1.27.3.
+source. ML-DSA certificates and `make test` need Go 1.27 or later; the current
+source has been built and tested with Go 1.27.3.
 
 ```sh
 git clone --recurse-submodules https://github.com/nosini/mihomo.git
@@ -128,8 +129,11 @@ VLESS server that requires client certificates:
 
 ```yaml
 tls:
-  custom-certifactes: # upstream's spelling
-    - ./server-ca.crt
+  custom-certifactes: # upstream's spelling; takes PEM text, not a file path
+    - |
+      -----BEGIN CERTIFICATE-----
+      ...
+      -----END CERTIFICATE-----
 
 proxies:
   - name: vless-mldsa
@@ -149,9 +153,9 @@ proxies:
 - A private CA goes in the main configuration; a subscription can't carry one.
   The client certificate and key can be inline PEM, also in a subscription.
 - ML-DSA needs TLS 1.3 and private keys in the seed-only PKCS#8 form.
-- `client-fingerprint` and `global-client-fingerprint` have to stay unset. They
-  switch to uTLS, which has no ML-DSA. REALITY needs uTLS, so it can't be
-  combined with ML-DSA certificates.
+- `client-fingerprint` has to stay unset or `none`. Other values switch to uTLS,
+  which has no ML-DSA. REALITY needs uTLS, so it can't be combined with ML-DSA
+  certificates.
 
 ## Development and license
 
