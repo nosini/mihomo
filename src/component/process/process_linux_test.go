@@ -166,6 +166,11 @@ func socketPortAndInode(t *testing.T, fd int) (port int, inode uint32) {
 // sockets sharing a source port have to be compared across both dumps.
 func TestResolveSocketByNetlinkDualStack(t *testing.T) {
 	loopback := netip.MustParseAddr("127.0.0.1")
+	// Without the udp_diag module, as in OBS's build VMs, the kernel answers
+	// a UDP dump with ENOENT.
+	if _, err := dumpSocketsByNetlink(UDP, loopback, 1); errors.Is(err, unix.ENOENT) {
+		t.Skipf("no UDP support in INET_DIAG: %v", err)
+	}
 	check := func(t *testing.T, port, peerPort int, want uint32) {
 		t.Helper()
 		peer := netip.AddrPortFrom(loopback, uint16(peerPort))
