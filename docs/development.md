@@ -157,9 +157,11 @@ git tag -s v1.19.34-2 -m 'mihomo 1.19.34-2'
 git push github v1.19.34-2
 ```
 
-`.github/workflows/obs.yml` then sets the tag as the revision of the package's
-`_service` on src.opensuse.org, which OBS builds. It needs the `OBS_GIT_TOKEN` secret,
-a src.opensuse.org access token that can write to `Nosini/mihomo`.
+The package on src.opensuse.org then has to name the tag as the `revision` in its
+`_service`. OBS builds it once it has synced that change, which can take over ten
+minutes; an OBS token of type `service` starts the sync at once through
+`https://api.opensuse.org/trigger/runservice`. The maintainer's release script does
+these steps, so this repository holds no credentials for them.
 
 The package's `go_modules` service vendors modules from upstream's unpatched
 `go.mod`, so its `replace` parameter has to name the same `nosini/mihomo-tls` version as
