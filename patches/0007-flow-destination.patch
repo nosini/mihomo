@@ -27,9 +27,25 @@ index 18a8003..8d08a73 100644
  
  // PackageNameResolver
 diff --git a/component/process/process_linux.go b/component/process/process_linux.go
-index 0a60839d..25df4ee6 100644
+index 0a60839d..54847ba0 100644
 --- a/component/process/process_linux.go
 +++ b/component/process/process_linux.go
+@@ -5,7 +5,6 @@ import (
+ 	"bytes"
+ 	"encoding/binary"
+ 	"encoding/hex"
+-	"errors"
+ 	"fmt"
+ 	"net/netip"
+ 	"os"
+@@ -26,6 +25,7 @@ const (
+ 	SOCK_DIAG_BY_FAMILY  = 20
+ 	inetDiagRequestSize  = int(unsafe.Sizeof(inetDiagRequest{}))
+ 	inetDiagResponseSize = int(unsafe.Sizeof(inetDiagResponse{}))
++	inetDiagSKV6Only     = 11 // INET_DIAG_SKV6ONLY
+ )
+ 
+ type inetDiagRequest struct {
 @@ -64,8 +64,11 @@ type inetDiagResponse struct {
  }
  
@@ -53,47 +69,74 @@ index 0a60839d..25df4ee6 100644
  	if runtime.GOOS == "android" {
  		// on Android (especially recent releases), netlink INET_DIAG can fail or return UID 0 / empty process info for some apps
  		// so trying fallback to resolve /proc/net/{tcp,tcp6,udp,udp6}
-@@ -107,18 +110,18 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
+@@ -107,18 +110,33 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
  	return uid, pp, err
  }
  
 -func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uint32, uint32, error) {
 -	uid, inode, err := resolveSocketByNetlinkFamily(network, ip, srcPort)
-+func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int, peers ...netip.AddrPort) (uint32, uint32, error) {
-+	uid, inode, err := resolveSocketByNetlinkFamily(network, ip, srcPort, peers)
- 	if errors.Is(err, ErrNotFound) && ip.Is4() {
- 		// a dual-stack AF_INET6 socket (IPV6_V6ONLY=0) can also send IPv4 packets,
- 		// but INET_DIAG only dumps sockets of the requested family, so retry the
- 		// lookup as AF_INET6 with the IPv4-mapped address
+-	if errors.Is(err, ErrNotFound) && ip.Is4() {
+-		// a dual-stack AF_INET6 socket (IPV6_V6ONLY=0) can also send IPv4 packets,
+-		// but INET_DIAG only dumps sockets of the requested family, so retry the
+-		// lookup as AF_INET6 with the IPv4-mapped address
 -		return resolveSocketByNetlinkFamily(network, netip.AddrFrom16(ip.As16()), srcPort)
-+		return resolveSocketByNetlinkFamily(network, netip.AddrFrom16(ip.As16()), srcPort, peers)
++func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int, peers ...netip.AddrPort) (uint32, uint32, error) {
++	messages, err := dumpSocketsByNetlink(network, ip, srcPort)
++	if err != nil {
++		return 0, 0, err
  	}
++	isUDP := strings.HasPrefix(network, "udp")
++	uid, inode, exact, err := matchInetDiagResponses(messages, ip, srcPort, peers, isUDP)
++	if exact || !ip.Is4() {
++		return uid, inode, err
++	}
++	// a dual-stack AF_INET6 socket (IPV6_V6ONLY=0) can also send IPv4 packets,
++	// but INET_DIAG only dumps sockets of the requested family. It can share
++	// the port with the AF_INET socket found above, so unless that one was an
++	// exact match, choose between the sockets of both families.
++	mapped, dumpErr := dumpSocketsByNetlink(network, netip.AddrFrom16(ip.As16()), srcPort)
++	if dumpErr != nil {
++		if err == nil {
++			return uid, inode, nil
++		}
++		return 0, 0, dumpErr
++	}
++	uid, inode, _, err = matchInetDiagResponses(append(messages, mapped...), ip, srcPort, peers, isUDP)
  	return uid, inode, err
  }
  
 -func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (uid uint32, inode uint32, err error) {
-+func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int, peers []netip.AddrPort) (uid uint32, inode uint32, err error) {
++// dumpSocketsByNetlink returns the INET_DIAG dump for the address's family.
++func dumpSocketsByNetlink(network string, ip netip.Addr, srcPort int) ([]netlink.Message, error) {
  	request := &inetDiagRequest{
  		States: 0xffffffff,
  		Cookie: [2]uint32{0xffffffff, 0xffffffff},
-@@ -130,9 +133,10 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
- 		request.Family = unix.AF_INET6
- 	}
- 
-+	isUDP := strings.HasPrefix(network, "udp")
- 	if strings.HasPrefix(network, "tcp") {
- 		request.Protocol = unix.IPPROTO_TCP
--	} else if strings.HasPrefix(network, "udp") {
-+	} else if isUDP {
+@@ -135,7 +153,7 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
+ 	} else if strings.HasPrefix(network, "udp") {
  		request.Protocol = unix.IPPROTO_UDP
  	} else {
- 		return 0, 0, ErrInvalidNetwork
-@@ -161,7 +165,43 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
- 		return 0, 0, err
+-		return 0, 0, ErrInvalidNetwork
++		return nil, ErrInvalidNetwork
  	}
  
--	err = ErrNotFound
-+	return matchInetDiagResponses(messages, ip, srcPort, peers, isUDP)
+ 	copy(request.Src[:], ip.AsSlice())
+@@ -144,7 +162,7 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
+ 
+ 	conn, err := netlink.Dial(unix.NETLINK_INET_DIAG, nil)
+ 	if err != nil {
+-		return 0, 0, err
++		return nil, err
+ 	}
+ 	defer conn.Close()
+ 
+@@ -156,12 +174,45 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
+ 		Data: (*(*[inetDiagRequestSize]byte)(unsafe.Pointer(request)))[:],
+ 	}
+ 
+-	messages, err := conn.Execute(message)
+-	if err != nil {
+-		return 0, 0, err
++	return conn.Execute(message)
 +}
 +
 +// matchInetDiagResponses picks the socket for a source address and port from
@@ -102,8 +145,10 @@ index 0a60839d..25df4ee6 100644
 +// count; a connected socket always carries its bound address, so a wildcard
 +// source on a connected entry is skipped. For TCP an entry with an
 +// unspecified destination is a listener on the port, not the client, and
-+// never wins over an entry with a peer.
-+func matchInetDiagResponses(messages []netlink.Message, ip netip.Addr, srcPort int, peers []netip.AddrPort, isUDP bool) (uid uint32, inode uint32, err error) {
++// never wins over an entry with a peer. An IPv6-only socket never carries
++// IPv4. exact reports a match that no other entry could beat; without it, the
++// result is the best fallback, the earlier entry winning between equals.
++func matchInetDiagResponses(messages []netlink.Message, ip netip.Addr, srcPort int, peers []netip.AddrPort, isUDP bool) (uid uint32, inode uint32, exact bool, err error) {
 +	wantSrc := ip.Unmap()
 +	wantPort := uint16(srcPort)
 +	validPeers := make([]netip.AddrPort, 0, len(peers))
@@ -128,12 +173,13 @@ index 0a60839d..25df4ee6 100644
 +			fallbackUID[i] = response.UID
 +			fallbackInode[i] = response.INode
 +		}
-+	}
-+
+ 	}
+ 
+-	err = ErrNotFound
  	for _, msg := range messages {
  		if len(msg.Data) < inetDiagResponseSize {
  			continue
-@@ -169,37 +209,86 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
+@@ -169,37 +220,105 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
  
  		response := (*inetDiagResponse)(unsafe.Pointer(&msg.Data[0]))
  
@@ -168,6 +214,9 @@ index 0a60839d..25df4ee6 100644
 +			copy(da[:], response.Dst[:])
 +			src = netip.AddrFrom16(sa).Unmap()
 +			dst = netip.AddrFrom16(da).Unmap()
++			if wantSrc.Is4() && inetDiagV6Only(msg.Data[inetDiagResponseSize:]) {
++				continue
++			}
  		default:
  			continue
  		}
@@ -181,27 +230,27 @@ index 0a60839d..25df4ee6 100644
 +			if !isUDP || !src.IsUnspecified() {
 +				continue
 +			}
-+		}
-+
+ 		}
+ 
+-		// this is the one we want
+-		break
 +		dstPort := binary.BigEndian.Uint16(response.DstPort[:])
 +		unconnected := dst.IsUnspecified() && dstPort == 0
 +
 +		if len(validPeers) == 0 {
 +			if srcMatch && (isUDP || !unconnected) {
-+				return response.UID, response.INode, nil
++				return response.UID, response.INode, true, nil
 +			}
 +			// Without peers, a socket on the wildcard address is a
 +			// fallback, not the answer.
 +		} else if srcMatch {
 +			for _, peer := range validPeers {
 +				if dst == peer.Addr() && dstPort == peer.Port() {
-+					return response.UID, response.INode, nil
++					return response.UID, response.INode, true, nil
 +				}
 +			}
- 		}
- 
--		// this is the one we want
--		break
++		}
++
 +		switch {
 +		case !isUDP:
 +			// For TCP, an entry with an unspecified destination is a
@@ -229,10 +278,26 @@ index 0a60839d..25df4ee6 100644
 -	return
 +	for i := range hasFallback {
 +		if hasFallback[i] {
-+			return fallbackUID[i], fallbackInode[i], nil
++			return fallbackUID[i], fallbackInode[i], false, nil
 +		}
 +	}
-+	return 0, 0, ErrNotFound
++	return 0, 0, false, ErrNotFound
++}
++
++// inetDiagV6Only reports whether the attributes after an INET_DIAG response
++// mark an IPv6-only socket. The kernel includes the attribute for unconnected
++// AF_INET6 sockets without being asked.
++func inetDiagV6Only(attributes []byte) bool {
++	decoder, err := netlink.NewAttributeDecoder(attributes)
++	if err != nil {
++		return false
++	}
++	for decoder.Next() {
++		if decoder.Type() == inetDiagSKV6Only {
++			return decoder.Uint8() != 0
++		}
++	}
++	return false
  }
  
  func resolveProcessNameByProcSearch(inode, uid uint32) (string, error) {
