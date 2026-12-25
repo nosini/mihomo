@@ -3,7 +3,7 @@
 The root repository owns the process-attribution additions, their documentation,
 integration patches and build commands. `upstream/mihomo` is the unmodified
 MetaCubeX repository, pinned to upstream Alpha commit
-`3c0d10a503f7b2fde3fe167d4d91dd05725d5268`.
+`95492550edb230dbaf3dc4bfe1ca87b51ede4f7a`.
 
 ## Source layout
 

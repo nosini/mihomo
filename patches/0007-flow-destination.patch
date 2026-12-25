@@ -27,10 +27,10 @@ index 18a8003..8d08a73 100644
  
  // PackageNameResolver
 diff --git a/component/process/process_linux.go b/component/process/process_linux.go
-index 44ad93ac..22dd290e 100644
+index 0a60839d..25df4ee6 100644
 --- a/component/process/process_linux.go
 +++ b/component/process/process_linux.go
-@@ -63,8 +63,11 @@ type inetDiagResponse struct {
+@@ -64,8 +64,11 @@ type inetDiagResponse struct {
  }
  
  func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string, error) {
@@ -44,7 +44,7 @@ index 44ad93ac..22dd290e 100644
  		if err == nil {
  			return owner.UID, path, nil
  		}
-@@ -79,7 +82,7 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
+@@ -80,7 +83,7 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
  	}
  	lookupCounters.procFallbacks.Add(1)
  
@@ -53,16 +53,30 @@ index 44ad93ac..22dd290e 100644
  	if runtime.GOOS == "android" {
  		// on Android (especially recent releases), netlink INET_DIAG can fail or return UID 0 / empty process info for some apps
  		// so trying fallback to resolve /proc/net/{tcp,tcp6,udp,udp6}
-@@ -106,7 +109,7 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
+@@ -107,18 +110,18 @@ func findProcessName(network string, ip netip.Addr, srcPort int) (uint32, string
  	return uid, pp, err
  }
  
--func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uint32, inode uint32, err error) {
-+func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int, peers ...netip.AddrPort) (uid uint32, inode uint32, err error) {
+-func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uint32, uint32, error) {
+-	uid, inode, err := resolveSocketByNetlinkFamily(network, ip, srcPort)
++func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int, peers ...netip.AddrPort) (uint32, uint32, error) {
++	uid, inode, err := resolveSocketByNetlinkFamily(network, ip, srcPort, peers)
+ 	if errors.Is(err, ErrNotFound) && ip.Is4() {
+ 		// a dual-stack AF_INET6 socket (IPV6_V6ONLY=0) can also send IPv4 packets,
+ 		// but INET_DIAG only dumps sockets of the requested family, so retry the
+ 		// lookup as AF_INET6 with the IPv4-mapped address
+-		return resolveSocketByNetlinkFamily(network, netip.AddrFrom16(ip.As16()), srcPort)
++		return resolveSocketByNetlinkFamily(network, netip.AddrFrom16(ip.As16()), srcPort, peers)
+ 	}
+ 	return uid, inode, err
+ }
+ 
+-func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (uid uint32, inode uint32, err error) {
++func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int, peers []netip.AddrPort) (uid uint32, inode uint32, err error) {
  	request := &inetDiagRequest{
  		States: 0xffffffff,
  		Cookie: [2]uint32{0xffffffff, 0xffffffff},
-@@ -118,9 +121,10 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
+@@ -130,9 +133,10 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
  		request.Family = unix.AF_INET6
  	}
  
@@ -74,7 +88,7 @@ index 44ad93ac..22dd290e 100644
  		request.Protocol = unix.IPPROTO_UDP
  	} else {
  		return 0, 0, ErrInvalidNetwork
-@@ -149,7 +153,43 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
+@@ -161,7 +165,43 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
  		return 0, 0, err
  	}
  
@@ -119,7 +133,7 @@ index 44ad93ac..22dd290e 100644
  	for _, msg := range messages {
  		if len(msg.Data) < inetDiagResponseSize {
  			continue
-@@ -157,37 +197,86 @@ func resolveSocketByNetlink(network string, ip netip.Addr, srcPort int) (uid uin
+@@ -169,37 +209,86 @@ func resolveSocketByNetlinkFamily(network string, ip netip.Addr, srcPort int) (u
  
  		response := (*inetDiagResponse)(unsafe.Pointer(&msg.Data[0]))
  

@@ -83,12 +83,12 @@ func TestResolveProcessNameByProcEntries(t *testing.T) {
 			t.Fatalf("process = %q, error = %v; want %q, nil", got, err, want)
 		}
 	})
-	t.Run("other stat error", func(t *testing.T) {
+	t.Run("unreadable entry before matching process", func(t *testing.T) {
 		statErr := &os.PathError{Op: "lstat", Path: vanishedPath, Err: unix.EACCES}
 		denied := procEntryWithInfoError{DirEntry: vanished[0], err: statErr}
 		got, err := resolveProcessNameByProcEntries([]os.DirEntry{denied, matching}, inode, uid)
-		if got != "" || !errors.Is(err, statErr) {
-			t.Fatalf("process = %q, error = %v; want empty process, %v", got, err, statErr)
+		if err != nil || got != want {
+			t.Fatalf("process = %q, error = %v; want %q, nil", got, err, want)
 		}
 	})
 	t.Run("no matching process", func(t *testing.T) {
@@ -104,6 +104,55 @@ func TestResolveProcessNameByProcEntries(t *testing.T) {
 			t.Fatalf("process = %q, error = %v; want %q, nil", got, err, want)
 		}
 	})
+}
+
+// A dual-stack IPv6 socket sending IPv4 is only in the AF_INET6 dump. Two such
+// sockets sharing a source port must still be told apart by their peers.
+func TestResolveSocketByNetlinkDualStack(t *testing.T) {
+	loopback := netip.MustParseAddr("127.0.0.1")
+	mapped := netip.AddrFrom16(loopback.As16()).As16()
+	open := func(srcPort, dstPort int) (port int, inode uint32) {
+		t.Helper()
+		fd, err := unix.Socket(unix.AF_INET6, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Skipf("IPv6 sockets unavailable: %v", err)
+		}
+		t.Cleanup(func() { unix.Close(fd) })
+		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_V6ONLY, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Bind(fd, &unix.SockaddrInet6{Addr: mapped, Port: srcPort}); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Connect(fd, &unix.SockaddrInet6{Addr: mapped, Port: dstPort}); err != nil {
+			t.Fatal(err)
+		}
+		name, err := unix.Getsockname(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stat unix.Stat_t
+		if err := unix.Fstat(fd, &stat); err != nil {
+			t.Fatal(err)
+		}
+		return name.(*unix.SockaddrInet6).Port, uint32(stat.Ino)
+	}
+
+	port, first := open(0, 40001)
+	_, second := open(port, 40002)
+	for _, test := range []struct {
+		peerPort uint16
+		want     uint32
+	}{{40001, first}, {40002, second}} {
+		peer := netip.AddrPortFrom(loopback, test.peerPort)
+		uid, inode, err := resolveSocketByNetlink(UDP, loopback, port, peer)
+		if err != nil || inode != test.want || uid != uint32(os.Getuid()) {
+			t.Fatalf("peer %v: got uid=%d inode=%d err=%v; want %d, %d, nil", peer, uid, inode, err, os.Getuid(), test.want)
+		}
+	}
 }
 
 func diagMessage(family byte, src, dst netip.Addr, srcPort, dstPort uint16, uid, inode uint32) netlink.Message {
