@@ -21,6 +21,7 @@ import (
 	"github.com/metacubex/mihomo/component/ca"
 
 	"github.com/metacubex/tls"
+	"golang.org/x/crypto/cryptobyte"
 )
 
 type mldsaCert struct {
@@ -192,5 +193,62 @@ func TestStreamTLSConnMLDSA(t *testing.T) {
 				t.Fatalf("client certificate from another CA: client error = %v, server error = %v", clientErr, serverErr)
 			}
 		})
+	}
+}
+
+// Some middleboxes reject any connection that lists ML-DSA in
+// signature_algorithms_cert, see https://go.dev/issue/82536. It belongs in
+// signature_algorithms only.
+func TestClientHelloMLDSAExtensions(t *testing.T) {
+	const signatureAlgorithms, signatureAlgorithmsCert = 13, 50
+	client, server := net.Pipe()
+	defer server.Close()
+	go func() {
+		defer client.Close()
+		_, _ = StreamTLSConn(context.Background(), client, &TLSConfig{Host: "server.example"})
+	}()
+	_ = server.SetDeadline(time.Now().Add(10 * time.Second))
+	header := make([]byte, 5)
+	if _, err := io.ReadFull(server, header); err != nil {
+		t.Fatal(err)
+	}
+	hello := make(cryptobyte.String, int(header[3])<<8|int(header[4]))
+	if _, err := io.ReadFull(server, hello); err != nil {
+		t.Fatal(err)
+	}
+
+	var session, compression, suites, extensions cryptobyte.String
+	// Message type and length, version and random come first.
+	if !hello.Skip(4+2+32) || !hello.ReadUint8LengthPrefixed(&session) || !hello.ReadUint16LengthPrefixed(&suites) ||
+		!hello.ReadUint8LengthPrefixed(&compression) || !hello.ReadUint16LengthPrefixed(&extensions) {
+		t.Fatal("malformed ClientHello")
+	}
+	listed := map[uint16]bool{}
+	for !extensions.Empty() {
+		var id uint16
+		var data, schemes cryptobyte.String
+		if !extensions.ReadUint16(&id) || !extensions.ReadUint16LengthPrefixed(&data) {
+			t.Fatal("malformed extension")
+		}
+		if id != signatureAlgorithms && id != signatureAlgorithmsCert {
+			continue
+		}
+		if !data.ReadUint16LengthPrefixed(&schemes) {
+			t.Fatal("malformed signature algorithms")
+		}
+		for !schemes.Empty() {
+			var scheme uint16
+			if !schemes.ReadUint16(&scheme) {
+				t.Fatal("malformed signature algorithms")
+			}
+			switch tls.SignatureScheme(scheme) {
+			case tls.MLDSA44, tls.MLDSA65, tls.MLDSA87:
+				listed[id] = true
+			}
+		}
+	}
+	if !listed[signatureAlgorithms] || listed[signatureAlgorithmsCert] {
+		t.Fatalf("ML-DSA in signature_algorithms = %v, in signature_algorithms_cert = %v; want true, false",
+			listed[signatureAlgorithms], listed[signatureAlgorithmsCert])
 	}
 }

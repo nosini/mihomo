@@ -127,15 +127,20 @@ accumulate in memory, where upstream would block DNS answers instead.
 
 ML-DSA certificates come from `patches/0010-mldsa-tls.patch`, tested by
 `src/transport/vmess/tls_mldsa_test.go`. It adds no code: it changes `go.mod`
-and `go.sum` to replace `github.com/metacubex/tls` with a pinned commit of that
-library's `go1.27-stdx509` branch, a port of Go 1.27's crypto/tls that is not in
-a release yet. A `replace` is needed because the branch has no version tag, and
-its pseudo-version sorts below the tagged release upstream requires. When
-upstream changes its version of the library, the patch no longer applies. Drop
-it then if the new version supports ML-DSA (the test still has to pass, with Go
-1.27 or later; on an older Go it always fails);
-otherwise check that the pinned commit has the new version's fixes and refresh
-the patch with `go mod tidy`.
+and `go.sum` to replace `github.com/metacubex/tls` with a pinned commit of
+[nosini/mihomo-tls](https://github.com/nosini/mihomo-tls). That repository is
+the library's `go1.27-stdx509` branch, a port of Go 1.27's crypto/tls that is
+not in a release yet, plus one commit from Go 1.27.4: it leaves ML-DSA out of
+the `signature_algorithms_cert` extension, because some middleboxes reject any
+connection that lists it there ([Go issue 82536](https://go.dev/issue/82536)).
+
+When upstream changes its version of the library, the patch no longer applies.
+If the new version supports ML-DSA and has that fix, drop the patch and the
+`replace` parameter described under [Releases](#releases). The ML-DSA tests
+cover both and still have to pass, with Go 1.27 or later; on an older Go they
+always fail.
+Otherwise merge the new version's fixes into nosini/mihomo-tls, pin that commit
+and refresh the patch with `go mod tidy`.
 
 ## Releases
 
@@ -157,6 +162,6 @@ git push github v1.19.34-2
 a src.opensuse.org access token that can write to `Nosini/mihomo`.
 
 The package's `go_modules` service vendors modules from upstream's unpatched
-`go.mod`, so its `replace` parameter has to name the same `metacubex/tls` version as
+`go.mod`, so its `replace` parameter has to name the same `nosini/mihomo-tls` version as
 `patches/0010-mldsa-tls.patch`. Change it there before pushing a tag whose patch has a
 different version.
