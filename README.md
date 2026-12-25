@@ -18,6 +18,8 @@ This build of [Mihomo](https://github.com/MetaCubeX/mihomo) adds:
 - Fake-IP answers that don't wait for the disk with `profile.store-fake-ip`
   on. New mappings are saved to `cache.db` in the background, so new hostnames
   and connections no longer queue behind each write.
+- ML-DSA certificates for TLS servers and clients, such as a VLESS server with
+  client certificates, when built with Go 1.27 or later.
 
 Connection statistics, TLS hostname discovery and the controller schema
 endpoint stay on their own branches and are not part of `main`.
@@ -116,6 +118,40 @@ proxies:
 
 See [nameservers for direct outbounds](docs/direct-nameserver.md) for the
 accepted entries and the exact behavior.
+
+## ML-DSA certificates
+
+Proxies and listeners that use Go's TLS accept ML-DSA-44, ML-DSA-65 and
+ML-DSA-87 certificates and keys, in the same options as other certificates.
+Upstream's releases have no ML-DSA yet, so the handshake fails there. For a
+VLESS server that requires client certificates:
+
+```yaml
+tls:
+  custom-certifactes: # upstream's spelling
+    - ./server-ca.crt
+
+proxies:
+  - name: vless-mldsa
+    type: vless
+    server: vless.example.org
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    network: tcp
+    udp: true
+    tls: true
+    servername: vless.example.org
+    flow: xtls-rprx-vision
+    certificate: ./client.crt
+    private-key: ./client.key
+```
+
+- A private CA goes in the main configuration; a subscription can't carry one.
+  The client certificate and key can be inline PEM, also in a subscription.
+- ML-DSA needs TLS 1.3 and private keys in the seed-only PKCS#8 form.
+- `client-fingerprint` and `global-client-fingerprint` have to stay unset. They
+  switch to uTLS, which has no ML-DSA. REALITY needs uTLS, so it can't be
+  combined with ML-DSA certificates.
 
 ## Development and license
 

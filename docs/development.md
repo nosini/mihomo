@@ -125,6 +125,17 @@ Pending entries are keyed like the bucket, where host names and raw IP bytes
 share one key space. Pending writes are not capped: if commits stall, they
 accumulate in memory, where upstream would block DNS answers instead.
 
+ML-DSA certificates come from `patches/0010-mldsa-tls.patch`, tested by
+`src/transport/vmess/tls_mldsa_test.go`. It adds no code: it changes `go.mod`
+and `go.sum` to replace `github.com/metacubex/tls` with a pinned commit of that
+library's `go1.27-stdx509` branch, a port of Go 1.27's crypto/tls that is not in
+a release yet. A `replace` is needed because the branch has no version tag, and
+its pseudo-version sorts below the tagged release upstream requires. When
+upstream changes its version of the library, the patch no longer applies. Drop
+it then if the new version supports ML-DSA (the test still has to pass);
+otherwise check that the pinned commit has the new version's fixes and refresh
+the patch with `go mod tidy`.
+
 ## Releases
 
 The openSUSE packages in
@@ -143,3 +154,8 @@ git push github v1.19.34-2
 `.github/workflows/obs.yml` then sets the tag as the revision of the package's
 `_service` on src.opensuse.org, which OBS builds. It needs the `OBS_GIT_TOKEN` secret,
 a src.opensuse.org access token that can write to `Nosini/mihomo`.
+
+The package's `go_modules` service vendors modules from upstream's unpatched
+`go.mod`, so its `replace` parameter has to name the same `metacubex/tls` version as
+`patches/0010-mldsa-tls.patch`. Change it there before pushing a tag whose patch has a
+different version.

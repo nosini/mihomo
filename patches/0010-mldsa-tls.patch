@@ -1,0 +1,29 @@
+diff --git a/go.mod b/go.mod
+index f187d4cd..0e6b2b51 100644
+--- a/go.mod
++++ b/go.mod
+@@ -123,2 +123,3 @@ require (
+ 	github.com/metacubex/jsonv2 v0.0.0-20260721082349-16b4998c8f89 // indirect
++	github.com/metacubex/mldsa v0.1.1 // indirect
+ 	github.com/metacubex/nftables v0.0.0-20260426003805-208c2c1ba2cb // indirect
+@@ -160 +161,4 @@ require (
+ replace google.golang.org/protobuf => github.com/metacubex/protobuf-go v0.0.0-20260306035419-7ceee0674686
++
++// ML-DSA certificates: metacubex/tls's go1.27-stdx509 branch, which has no release yet
++replace github.com/metacubex/tls => github.com/metacubex/tls v0.0.0-20261014112910-a55dab1625b6
+diff --git a/go.sum b/go.sum
+index 859e995d..e60365d9 100644
+--- a/go.sum
++++ b/go.sum
+@@ -150,2 +150,4 @@ github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9 h1:/uFijgwBH3L7
+ github.com/metacubex/mipstack v0.0.0-20261019124225-9a80a07eaeb9/go.mod h1:+bbwALZI0pbi2auSG5A3ptdpV2DZ2eLObziXo+P7oj0=
++github.com/metacubex/mldsa v0.1.1 h1:Tl9+FeM+AUqL5lG3C8JuoxVGsIINuY0b7XsQgz8jwyU=
++github.com/metacubex/mldsa v0.1.1/go.mod h1:RY6NOdBYmQ17ZRAn5TgXtJCTmuaI3oYdU+XicSGO8Lg=
+ github.com/metacubex/mlkem v0.1.0 h1:wFClitonSFcmipzzQvax75beLQU+D7JuC+VK1RzSL8I=
+@@ -194,4 +196,4 @@ github.com/metacubex/tfo-go v0.0.0-20261223020103-e3b22b78be54 h1:q2YKMXxFNHbdlh
+ github.com/metacubex/tfo-go v0.0.0-20261223020103-e3b22b78be54/go.mod h1:l9oLnLoEXyGZ5RVLsh7QCC5XsouTUyKk4F2nLm2DHLw=
+-github.com/metacubex/tls v0.1.9 h1:pcHJSwFeHNswF96Z5RQW+j5cmwI2AYPdsNumK6JJSls=
+-github.com/metacubex/tls v0.1.9/go.mod h1:0XeVdL0cBw+8i5Hqy3lVeP9IyD/LFTq02ExvHM6rzEM=
++github.com/metacubex/tls v0.0.0-20261014112910-a55dab1625b6 h1:o7lT8ohy9u6q7aBxIU8/6tE5agCJJwAXs9F5Xx9UGc4=
++github.com/metacubex/tls v0.0.0-20261014112910-a55dab1625b6/go.mod h1:999LsvEV81biBWxSwZewGX/y5ePHpJqrdQ+SCSioXrg=
+ github.com/metacubex/utls v1.9.0-alpha.1 h1:0tE4Pi5eoGnhEvS+ZZvVhEpZh5Ugo2nDQM+69g4SFaM=
