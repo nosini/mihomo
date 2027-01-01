@@ -341,7 +341,10 @@ func TestCgroupPathsBPFWithoutMaps(t *testing.T) {
 		return nil, nil
 	}}
 	t.Cleanup(func() { cgroupPaths = previous })
-	health := m.cgroupHealth()
+	m.mu.RLock()
+	health := m.cgroupHealthLocked()
+	m.mu.RUnlock()
+	health.checkRoot()
 	if health.Source != "bpf" || health.Available || health.MapError != m.cgroupErr {
 		t.Fatalf("health %+v", health)
 	}

@@ -404,22 +404,26 @@ func walkCgroupDir(fd int, path string, depth int, buf []byte, byID map[uint64]s
 	return nil
 }
 
-// cgroupHealth reports cgroup attribution for a health snapshot. It runs after
-// mapsHealth, which has refreshed the publication point.
-func (m *sockOwnerMap) cgroupHealth() CgroupHealth {
-	m.mu.RLock()
+// cgroupHealthLocked snapshots open maps before the slower cgroupfs check.
+func (m *sockOwnerMap) cgroupHealthLocked() CgroupHealth {
 	usesBPFPaths := m.pathsFd >= 0 || m.features&featureCgroupPaths != 0
 	health := CgroupHealth{MapOpen: m.cgroupsFd >= 0, PathsMapOpen: m.pathsFd >= 0}
 	if m.fd >= 0 && m.cgroupsFd < 0 {
 		health.MapError = m.cgroupErr
 	}
-	m.mu.RUnlock()
 	if usesBPFPaths {
 		health.Source = "bpf"
 		health.Available = health.MapOpen && health.PathsMapOpen
-		return health
+	} else {
+		health.Source = "cgroupfs"
 	}
-	health.Source = "cgroupfs"
+	return health
+}
+
+func (health *CgroupHealth) checkRoot() {
+	if health.Source != "cgroupfs" {
+		return
+	}
 	health.Root = cgroupPaths.root
 	known, err := cgroupPaths.health()
 	health.KnownCgroups = known
@@ -427,5 +431,4 @@ func (m *sockOwnerMap) cgroupHealth() CgroupHealth {
 		health.RootError = err.Error()
 	}
 	health.Available = health.MapOpen && err == nil
-	return health
 }

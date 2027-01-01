@@ -105,12 +105,8 @@ type Counters struct {
 
 // LookupHealth returns the snapshot for the /process-lookup route.
 func LookupHealth() *Health {
-	h := lookupHealth()
-	h.Enabled = !lookupOff.Load()
-	h.Required = requireBPF.Load()
-	if h.Required {
-		h.BlockReason = mapFailure()
-		h.RoutingBlocked = h.BlockReason != ""
-	}
+	h := &Health{Enabled: !lookupOff.Load(), Required: requireBPF.Load()}
+	lookupHealth(h)
+	h.RoutingBlocked = h.BlockReason != ""
 	return h
 }

@@ -24,14 +24,9 @@ var lookupCounters struct {
 // lookupHealth returns the state of process lookup through the BPF maps.
 // Publication points that haven't been checked recently are refreshed, so the
 // snapshot reflects the current pins even before any lookup has run.
-func lookupHealth() *Health {
-	h := &Health{
-		Supported: true,
-		BPFOnly:   SockOwnerOnly(),
-		MapPath:   SockOwnerMap(),
-	}
-	h.Maps = sockOwners.mapsHealth()
-	h.Cgroups = sockOwners.cgroupHealth()
+func lookupHealth(h *Health) {
+	sockOwners.fillMapHealth(h)
+	h.Cgroups.checkRoot()
 	if dir, ok := wineFlowsDir(h.MapPath); ok {
 		state, age, beatRead := wineFlowMaps.sampleHealth(dir)
 		h.Wine = wineHealth(state, age, beatRead)
@@ -46,15 +41,19 @@ func lookupHealth() *Health {
 		CgroupKnown:      lookupCounters.cgroupKnown.Load(),
 		CgroupUnknown:    lookupCounters.cgroupUnknown.Load(),
 	}
-	return h
 }
 
-// mapsHealth reports the socket-owner maps for a health snapshot, refreshing
-// a publication point that hasn't been checked recently the way a lookup miss
-// does.
-func (m *sockOwnerMap) mapsHealth() MapsHealth {
+// Snapshot the pins and the routing decision together. A cgroupfs walk or
+// a Wine heartbeat read can take long enough for another refresh to run.
+func (m *sockOwnerMap) fillMapHealth(h *Health) {
 	m.lockCurrent()
 	defer m.mu.RUnlock()
+	h.Supported = true
+	h.BPFOnly, h.MapPath = m.only, m.path
+	h.Cgroups = m.cgroupHealthLocked()
+	if h.Required {
+		h.BlockReason = m.mapFailureLocked()
+	}
 	health := MapsHealth{
 		Open:          m.fd >= 0,
 		Error:         m.openErr,
@@ -64,7 +63,7 @@ func (m *sockOwnerMap) mapsHealth() MapsHealth {
 	if health.Open {
 		health.AbiVersion = sockOwnerABIVersion
 	}
-	return health
+	h.Maps = health
 }
 
 // The Wine publication states, remembered between checks so that a change is
@@ -181,6 +180,10 @@ func mapFailure() string {
 	m := sockOwners
 	m.lockCurrent()
 	defer m.mu.RUnlock()
+	return m.mapFailureLocked()
+}
+
+func (m *sockOwnerMap) mapFailureLocked() string {
 	if m.fd < 0 {
 		if m.openErr != "" {
 			return m.openErr

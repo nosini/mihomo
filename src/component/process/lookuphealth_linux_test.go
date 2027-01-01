@@ -323,3 +323,29 @@ func TestHealthJSON(t *testing.T) {
 		t.Fatalf("got:\n%s", got)
 	}
 }
+
+// A cgroupfs walk can span a pin refresh. The guard decision in the
+// response must still describe the maps sampled before that walk.
+func TestLookupHealthUsesOneOwnerSnapshot(t *testing.T) {
+	ownerPin, winePin := freshPins(time.Now())
+	owners := &sockOwnerMap{path: "/run/mihomo-bpf/conn_owners", pinned: ownerPin,
+		fd: -1, tasksFd: -1, recentFd: -1, cgroupsFd: -1, pathsFd: -1, flowsFd: -1, openErr: "invalid ABI"}
+	swapLookups(t, owners, &wineFlows{flowsFd: -1, peerFlowsFd: -1, heartbeatFd: -1, pinned: winePin})
+	oldPaths := cgroupPaths
+	wasRequired := requireBPF.Swap(true)
+	t.Cleanup(func() { cgroupPaths = oldPaths; requireBPF.Store(wasRequired) })
+	cgroupPaths = &cgroupNames{walk: func(string) (map[uint64]string, error) {
+		// Simulate the invalid pin disappearing during the slower part of the snapshot.
+		owners.mu.Lock()
+		owners.openErr = ""
+		owners.mu.Unlock()
+		return nil, nil
+	}}
+	first := LookupHealth()
+	if first.Maps.Error != "invalid ABI" || !first.RoutingBlocked || first.BlockReason != first.Maps.Error {
+		t.Fatalf("inconsistent health during detach: %+v", first)
+	}
+	if next := LookupHealth(); next.Maps.Error != "" || next.BlockReason != "socket-owner map is missing" {
+		t.Fatalf("next snapshot missed detach: %+v", next)
+	}
+}
