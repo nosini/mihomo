@@ -3,6 +3,7 @@ package process
 import (
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 
 	"github.com/metacubex/mihomo/log"
@@ -31,7 +32,10 @@ func requiresBPF(mode FindProcessMode, policy, path string, only bool) bool {
 	if policy == "block" {
 		return true
 	}
-	return runtime.GOOS == "linux" && (only || filepath.Clean(path) == "/run/mihomo-bpf/conn_owners")
+	// Match the generator. A trailing slash asks for a directory, so
+	// BPF_OBJ_GET cannot open the service pin through that path.
+	serviceMap := !strings.HasSuffix(path, "/") && filepath.Clean(path) == "/run/mihomo-bpf/conn_owners"
+	return runtime.GOOS == "linux" && (only || serviceMap)
 }
 
 // ConfigureRoutingGuard checks the maps before listeners start, and when
