@@ -53,17 +53,7 @@ func lookupHealth() *Health {
 // a publication point that hasn't been checked recently the way a lookup miss
 // does.
 func (m *sockOwnerMap) mapsHealth() MapsHealth {
-	m.mu.RLock()
-	stale := m.pinned.stale()
-	m.mu.RUnlock()
-	if stale {
-		m.mu.Lock()
-		if m.pinned.stale() {
-			m.refreshLocked()
-		}
-		m.mu.Unlock()
-	}
-	m.mu.RLock()
+	m.lockCurrent()
 	defer m.mu.RUnlock()
 	health := MapsHealth{
 		Open:          m.fd >= 0,
@@ -185,4 +175,35 @@ func (w *wineFlows) sampleHealth(dir string) (state wineState, age time.Duration
 		}
 	}
 	return state, age, beatRead
+}
+
+func mapFailure() string {
+	m := sockOwners
+	m.lockCurrent()
+	defer m.mu.RUnlock()
+	if m.fd < 0 {
+		if m.openErr != "" {
+			return m.openErr
+		}
+		return "socket-owner map is missing"
+	}
+	if m.only && (m.tasksFd < 0 || m.recentFd < 0) {
+		if m.execErr != "" {
+			return m.execErr
+		}
+		return "executable maps are missing"
+	}
+	// Older loaders can lack these features. A loader that advertises
+	// them must publish the corresponding maps with compatible layouts.
+	if m.features&featureConnFlows != 0 && m.flowsFd < 0 {
+		return "advertised conn_flows map unavailable"
+	}
+	if (m.features&featureConnCgroups != 0 && m.cgroupsFd < 0) ||
+		(m.features&featureCgroupPaths != 0 && m.pathsFd < 0) {
+		return "advertised cgroup maps unavailable"
+	}
+	if !inInitialPidNamespace() {
+		return "socket owners require the initial PID namespace"
+	}
+	return ""
 }

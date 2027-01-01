@@ -174,11 +174,12 @@ type sockOwnerMap struct {
 	cgroupsFd int
 	pathsFd   int
 	// flowsFd is conn_flows, open while the loader advertises it.
-	flowsFd    int
-	features   uint32
-	netns      uint64
-	pinned     pinnedMapSet
-	execWarned bool
+	flowsFd       int
+	features      uint32
+	netns         uint64
+	pinned        pinnedMapSet
+	companionPins [len(companionNames)]uint64
+	execWarned    bool
 	// openErr and execErr are the last errors from opening the owner and
 	// exec-path maps, for the health snapshot; empty while they are open.
 	openErr   string
@@ -248,26 +249,45 @@ func (m *sockOwnerMap) closeLocked() {
 // for a replaced or removed pin at most once per sockOwnerRecheck, since the
 // loader may run after mihomo starts, be restarted, or detach.
 func (m *sockOwnerMap) lookup(fn func(fd int, netns uint64) bool) bool {
+	m.lockCurrent()
+	defer m.mu.RUnlock()
+	return m.fd >= 0 && fn(m.fd, m.netns)
+}
+
+// lockCurrent returns with the read lock held. Lookups and the routing guard
+// share the same one-second recheck, even on an already matched UDP session.
+func (m *sockOwnerMap) lockCurrent() {
 	m.mu.RLock()
 	if !m.pinned.stale() {
-		found := m.fd >= 0 && fn(m.fd, m.netns)
-		m.mu.RUnlock()
-		return found
+		return
 	}
 	m.mu.RUnlock()
-
 	m.mu.Lock()
 	if m.pinned.stale() {
 		m.refreshLocked()
 	}
 	m.mu.Unlock()
-
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.fd >= 0 && fn(m.fd, m.netns)
 }
 
+var companionNames = [...]string{"abi_version", execTasksMap, execRecentMap, connFlowsMap, connCgroupsMap, cgroupPathsMap}
+
+// The owner pin can survive a partial detach. Revalidate the set of
+// published maps when a companion pin is replaced or disappears.
 func (m *sockOwnerMap) refreshLocked() bool {
+	if m.path != "" {
+		var pins [len(companionNames)]uint64
+		for i, name := range companionNames {
+			var st unix.Stat_t
+			if unix.Stat(filepath.Join(filepath.Dir(m.path), name), &st) == nil {
+				pins[i] = st.Ino
+			}
+		}
+		if pins != m.companionPins {
+			m.pinned.ino = 0
+			m.companionPins = pins
+		}
+	}
 	changed, err := m.pinned.refresh(m.path, m.closeLocked, func() error {
 		fd, netns, features, err := openSockOwnerMap(m.path)
 		if err != nil {
@@ -286,6 +306,14 @@ func (m *sockOwnerMap) refreshLocked() bool {
 	}
 	if m.fd < 0 {
 		return changed
+	}
+	// A missing key is a normal lookup result. Other syscall errors mean
+	// even an open descriptor can no longer answer owner lookups.
+	if errno := lookupBPFErrno(m.fd, &sockOwnerKey{}, &sockOwnerValue{}); errno != 0 && errno != unix.ENOENT {
+		m.closeLocked()
+		m.pinned.ino = 0
+		m.openErr = "read socket owners: " + errno.Error()
+		return true
 	}
 	if changed {
 		m.execWarned, m.cgroupWarned = false, false
@@ -451,6 +479,10 @@ func checkBPFMap(fd int, mapType, keySize, valueSize uint32) error {
 }
 
 func lookupBPFMap[K, V any](fd int, key *K, value *V) bool {
+	return lookupBPFErrno(fd, key, value) == 0
+}
+
+func lookupBPFErrno[K, V any](fd int, key *K, value *V) unix.Errno {
 	attr := struct {
 		MapFd uint32
 		_     uint32
@@ -466,7 +498,7 @@ func lookupBPFMap[K, V any](fd int, key *K, value *V) bool {
 	runtime.KeepAlive(key)
 	runtime.KeepAlive(value)
 	runtime.KeepAlive(&attr)
-	return errno == 0
+	return errno
 }
 
 func currentNetnsCookie() (uint64, error) {

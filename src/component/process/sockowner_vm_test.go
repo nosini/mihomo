@@ -807,3 +807,41 @@ func testForkedChildReaped(t *testing.T, network string) {
 func TestExecPathForkedChildReapedUDP(t *testing.T) { testForkedChildReaped(t, "udp") }
 
 func TestExecPathForkedChildReapedTCP(t *testing.T) { testForkedChildReaped(t, "tcp") }
+
+// A live client must remain identifiable through INET_DIAG and /proc when
+// the administrator explicitly selects lookup without BPF.
+func TestProcOnlyLiveClients(t *testing.T) {
+	previous, only := SockOwnerMap(), SockOwnerOnly()
+	SetSockOwnerMap("")
+	SetSockOwnerOnly(false)
+	defer SetSockOwnerMap(previous)
+	defer SetSockOwnerOnly(only)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	for network, addr := range map[string]net.Addr{TCP: tcp.Addr(), UDP: udp.LocalAddr()} {
+		t.Run(network, func(t *testing.T) {
+			c, err := net.Dial(network, addr.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			src := netip.MustParseAddrPort(c.LocalAddr().String())
+			_, path, err := FindProcessName(network, src.Addr(), int(src.Port()), netip.MustParseAddrPort(addr.String()))
+			if err != nil || path != self {
+				t.Fatalf("path %q, err %v, want %q", path, err, self)
+			}
+		})
+	}
+}

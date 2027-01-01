@@ -15,14 +15,38 @@ policy. Building or installing mihomo does not build or install the loader.
 find-process-mode: strict
 find-process-bpf-map: /sys/fs/bpf/mihomo/maps/conn_owners
 find-process-bpf-only: true
+find-process-bpf-failure: auto
 ```
 
 Use the path visible to mihomo; the hardened service uses
 `/run/mihomo-bpf/conn_owners` instead. `find-process-bpf-only: true` disables both
 netlink and `/proc` fallback, so executable matching needs the loader's
-`-exec-paths` option. With it set to false, mihomo falls back to ordinary process
-lookup when maps or records are unavailable. An empty map path disables BPF
-lookup.
+`-exec-paths` option. With `find-process-bpf-only: false`, individual misses can fall
+back to netlink and `/proc`. An empty map path disables BPF lookup.
+
+### When the maps are unavailable
+
+`find-process-bpf-failure` controls routing when process lookup is enabled.
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | On Linux require BPF in BPF-only mode or with the service map `/run/mihomo-bpf/conn_owners`. Other configurations keep their existing fallback behaviour. |
+| `block` | Require BPF even with a custom map path. This blocks traffic on systems without the Linux reader. |
+| `continue` | Keep routing with the available information. Process rules may miss and a later rule may select another outbound. |
+
+When BPF is required, mihomo checks the owner map, its ABI, the initial PID
+namespace, the flow and cgroup maps advertised by the loader, and in BPF-only
+mode both executable maps. If a check fails, mihomo refuses new external TCP
+connections and drops incoming UDP packets, including packets for cached
+sessions. Existing TCP streams, internal connections and the controller stay
+available. An unknown process on a single connection does not block routing.
+The optional Wine observer has its own health status.
+
+Checks run at configuration time and on traffic or health requests. Pin changes
+can take up to one second to register under continuous traffic. Routing resumes
+on the next successful check. These checks cannot detect a program that stops
+writing records while leaving valid maps behind. The hardened service also
+requires the loader to start successfully, regardless of this setting.
 
 ## Compatibility
 
@@ -244,6 +268,9 @@ one map lookup for the Wine heartbeat.
 
 ```json
 {
+  "enabled": true,
+  "required": true,
+  "routingBlocked": false,
   "supported": true,
   "bpfOnly": false,
   "mapPath": "/run/mihomo-bpf/conn_owners",
@@ -277,6 +304,10 @@ one map lookup for the Wine heartbeat.
 }
 ```
 
+`enabled` reports whether process lookup is on. `required` says whether BPF
+availability gates routing. When `routingBlocked` is true, `blockReason` explains
+which check failed.
+
 The error fields are left out while everything opens; a broken setup adds them,
 for example after installing a loader with an unsupported map interface. The
 exec-path maps are opened only beside a socket-owner map that opens, so
@@ -284,6 +315,10 @@ exec-path maps are opened only beside a socket-owner map that opens, so
 
 ```json
 {
+  "enabled": true,
+  "required": true,
+  "routingBlocked": true,
+  "blockReason": "socketowner ABI (install a compatible socketowner loader): unsupported ABI v2 in /run/mihomo-bpf/abi_version (need v1)",
   "supported": true,
   "bpfOnly": true,
   "mapPath": "/run/mihomo-bpf/conn_owners",

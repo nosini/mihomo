@@ -287,6 +287,7 @@ func TestHealthJSON(t *testing.T) {
 	// The response documented in docs/socketowner.md.
 	age := int64(1)
 	h := &Health{
+		Enabled: true, Required: true,
 		Supported: true,
 		BPFOnly:   false,
 		MapPath:   "/run/mihomo-bpf/conn_owners",
@@ -312,7 +313,7 @@ func TestHealthJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"supported":true,"bpfOnly":false,"mapPath":"/run/mihomo-bpf/conn_owners",` +
+	want := `{"enabled":true,"required":true,"routingBlocked":false,"supported":true,"bpfOnly":false,"mapPath":"/run/mihomo-bpf/conn_owners",` +
 		`"maps":{"open":true,"abiVersion":1,"execMapsOpen":true},` +
 		`"wine":{"present":true,"abiVersion":2,"heartbeatAgeSeconds":1,"stale":false},` +
 		`"cgroups":{"available":true,"mapOpen":true,"pathsMapOpen":true,"source":"bpf"},` +

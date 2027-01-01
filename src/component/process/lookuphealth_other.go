@@ -10,3 +10,5 @@ func lookupHealth() *Health {
 		Message:   "process lookup through pinned BPF maps is only available on Linux",
 	}
 }
+
+func mapFailure() string { return "BPF process lookup requires Linux" }

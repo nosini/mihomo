@@ -4,8 +4,13 @@ package process
 // by the external controller's /process-lookup route. Counters grow from
 // process start and are never reset. See docs/socketowner.md.
 type Health struct {
-	// Supported is false on builds without the Linux BPF reader; Message
-	// then says so and nothing else is filled in.
+	Enabled        bool   `json:"enabled"`
+	Required       bool   `json:"required"`
+	RoutingBlocked bool   `json:"routingBlocked"`
+	BlockReason    string `json:"blockReason,omitempty"`
+
+	// Supported is false on builds without the Linux BPF reader.
+	// The routing policy still applies if explicitly set to block.
 	Supported bool   `json:"supported"`
 	Message   string `json:"message,omitempty"`
 	// BPFOnly mirrors find-process-bpf-only: lookup never reads /proc.
@@ -100,5 +105,12 @@ type Counters struct {
 
 // LookupHealth returns the snapshot for the /process-lookup route.
 func LookupHealth() *Health {
-	return lookupHealth()
+	h := lookupHealth()
+	h.Enabled = !lookupOff.Load()
+	h.Required = requireBPF.Load()
+	if h.Required {
+		h.BlockReason = mapFailure()
+		h.RoutingBlocked = h.BlockReason != ""
+	}
+	return h
 }
